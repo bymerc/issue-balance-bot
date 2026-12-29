@@ -1,0 +1,172 @@
+"""Telegram preview & 1-tap inline-button approval helper."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import time
+from pathlib import Path
+from typing import Any
+
+import requests
+
+
+def _api(method: str) -> str:
+    token = os.environ["TELEGRAM_BOT_TOKEN"]
+    return f"https://api.telegram.org/bot{token}/{method}"
+
+
+def _safe_callback_token(draft_id: str) -> str:
+    """Return an ASCII token guaranteed to keep callback_data well under Telegram's 64-byte limit."""
+    ascii_only = "".join(ch for ch in draft_id if ch.isascii() and (ch.isalnum() or ch in ("_", "-")))
+    if ascii_only and len(ascii_only) <= 40:
+        return ascii_only
+    return hashlib.sha1(draft_id.encode("utf-8")).hexdigest()[:16]
+
+
+def send_text(text: str, reply_markup: dict[str, Any] | None = None) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "chat_id": os.environ["TELEGRAM_CHAT_ID"],
+        "text": text,
+    }
+    if reply_markup:
+        payload["reply_markup"] = json.dumps(reply_markup, ensure_ascii=False)
+    r = requests.post(_api("sendMessage"), data=payload, timeout=30)
+    r.raise_for_status()
+    return r.json()
+
+
+def send_error_alert(stage: str, error: Exception) -> None:
+    """Best-effort error alert to Telegram when the pipeline fails."""
+    if not os.getenv("TELEGRAM_BOT_TOKEN") or not os.getenv("TELEGRAM_CHAT_ID"):
+        return
+    try:
+        send_text(f"⚠️ 이슈밸 자동화 오류 [{stage}]\n{type(error).__name__}: {str(error)[:600]}")
+    except Exception:
+        pass
+
+
+def _clear_buttons(chat_id: str, message_id: int | None) -> None:
+    if not message_id:
+        return
+    try:
+        requests.post(
+            _api("editMessageReplyMarkup"),
+            data={
+                "chat_id": chat_id,
+                "message_id": message_id,
+                "reply_markup": json.dumps({"inline_keyboard": []}),
+            },
+            timeout=15,
+        )
+    except Exception:
+        pass
+
+
+def send_preview_and_wait_approval(
+    png_paths: list[Path],
+    caption: str,
+    topic_tag: str,
+    draft_id: str,
+    wait_minutes: int = 15,
+) -> str:
+    chat_id = os.environ["TELEGRAM_CHAT_ID"]
+    cb_token = _safe_callback_token(draft_id)
+
+    offset = 0
+    try:
+        init_updates = requests.get(_api("getUpdates"), params={"timeout": 1}, timeout=15).json()
+        if init_updates.get("result"):
+            offset = init_updates["result"][-1]["update_id"] + 1
+    except Exception:
+        offset = 0
+
+    media = []
+    files = {}
+    for idx, path in enumerate(png_paths):
+        attach_key = f"slide{idx}"
+        item: dict[str, Any] = {"type": "photo", "media": f"attach://{attach_key}"}
+        if idx == 0:
+            item["caption"] = f"[VS 뉴스 초안 미리보기] 태그: #{topic_tag}"
+        media.append(item)
+        files[attach_key] = (path.name, path.read_bytes(), "image/png")
+
+    r = requests.post(
+        _api("sendMediaGroup"),
+        data={"chat_id": chat_id, "media": json.dumps(media, ensure_ascii=False)},
+        files=files,
+        timeout=60,
+    )
+    r.raise_for_status()
+
+    prompt_text = (
+        f"📌 스레드 본문 미리보기 (주제 태그: #{topic_tag})\n\n"
+        f"{caption}\n\n"
+        f"⏱ {wait_minutes}분 안에 아래 버튼을 눌러 주세요. "
+        f"(시간 초과 시 초안은 GitHub에 보관되며 나중에 수동 발행할 수 있습니다.)"
+    )
+    keyboard = {
+        "inline_keyboard": [[
+            {"text": "✅ 지금 스레드 발행", "callback_data": f"approve:{cb_token}"},
+            {"text": "❌ 이번 초안 패스", "callback_data": f"reject:{cb_token}"},
+        ]]
+    }
+    sent = send_text(prompt_text, reply_markup=keyboard)
+    prompt_msg_id = sent.get("result", {}).get("message_id")
+
+    deadline = time.time() + wait_minutes * 60
+    while time.time() < deadline:
+        try:
+            resp = requests.get(
+                _api("getUpdates"),
+                params={"offset": offset, "timeout": 20},
+                timeout=30,
+            ).json()
+        except requests.RequestException:
+            time.sleep(3)
+            continue
+
+        for upd in resp.get("result", []):
+            offset = upd["update_id"] + 1
+            cb = upd.get("callback_query")
+            if cb:
+                from_chat = str(cb.get("message", {}).get("chat", {}).get("id", ""))
+                if from_chat and from_chat != str(chat_id):
+                    continue
+                data = cb.get("data", "")
+                cb_id = cb["id"]
+                if data == f"approve:{cb_token}":
+                    requests.post(
+                        _api("answerCallbackQuery"),
+                        data={"callback_query_id": cb_id, "text": "승인 확인! 발행을 시작합니다."},
+                        timeout=15,
+                    )
+                    _clear_buttons(chat_id, prompt_msg_id)
+                    return "approved"
+                if data == f"reject:{cb_token}":
+                    requests.post(
+                        _api("answerCallbackQuery"),
+                        data={"callback_query_id": cb_id, "text": "이번 초안을 패스했습니다."},
+                        timeout=15,
+                    )
+                    _clear_buttons(chat_id, prompt_msg_id)
+                    return "rejected"
+                requests.post(_api("answerCallbackQuery"), data={"callback_query_id": cb_id}, timeout=15)
+
+            msg = upd.get("message")
+            if msg and str(msg.get("chat", {}).get("id")) == str(chat_id):
+                txt = (msg.get("text") or "").strip()
+                if txt in ("승인", "/ok", "발행"):
+                    _clear_buttons(chat_id, prompt_msg_id)
+                    return "approved"
+                if txt in ("취소", "패스", "/cancel"):
+                    _clear_buttons(chat_id, prompt_msg_id)
+                    return "rejected"
+        time.sleep(2)
+
+    _clear_buttons(chat_id, prompt_msg_id)
+    send_text(
+        f"⌛ {wait_minutes}분 대기 시간이 지나 자동 발행을 보류했습니다. "
+        "나중에 발행하려면 GitHub Actions → 'Publish Latest VS News Draft'를 실행하세요."
+    )
+    return "timeout"

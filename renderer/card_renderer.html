@@ -1,0 +1,1329 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light" />
+  <title>VS 뉴스 · 3장 카드 생성기 (100% 동일 출력)</title>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
+    :root {
+      color-scheme: light;
+    }
+    body {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif;
+      word-break: keep-all;
+    }
+    input, textarea, select {
+      background-color: #ffffff !important;
+      color: #171717 !important;
+      caret-color: #171717;
+    }
+    input::placeholder, textarea::placeholder {
+      color: #94a3b8 !important;
+    }
+    .carousel-track {
+      display: flex;
+      overflow-x: auto;
+      scroll-snap-type: x mandatory;
+      scroll-behavior: smooth;
+      -webkit-overflow-scrolling: touch;
+      scrollbar-width: none;
+    }
+    .carousel-track::-webkit-scrollbar {
+      display: none;
+    }
+    .carousel-slide {
+      flex: 0 0 100%;
+      width: 100%;
+      scroll-snap-align: start;
+      scroll-snap-stop: always;
+    }
+    .carousel-track.threads-peek {
+      gap: 10px;
+      padding-right: 18px;
+    }
+    .carousel-track.threads-peek .carousel-slide {
+      flex: 0 0 92%;
+      width: 92%;
+    }
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #cbd5e1;
+      border-radius: 9999px;
+    }
+  </style>
+</head>
+<body class="bg-slate-100 text-slate-900 min-h-screen">
+  <!-- Top Header -->
+  <header class="bg-white border-b border-slate-200 sticky top-0 z-20">
+    <div class="max-w-6xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-2">
+      <div class="flex items-center gap-2.5 min-w-0">
+        <span class="inline-flex items-center justify-center w-7 h-7 rounded-md bg-neutral-900 text-white text-xs font-extrabold tracking-tighter shrink-0">VS</span>
+        <div class="truncate">
+          <h1 class="text-sm sm:text-base font-bold tracking-tight text-neutral-900 truncate">VS 뉴스 · 3장 카드 생성기</h1>
+        </div>
+      </div>
+      <div class="flex items-center gap-1.5 sm:gap-2 shrink-0">
+        <button id="btnCopyThreads" type="button" class="px-2.5 sm:px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 transition">
+          본문 복사
+        </button>
+        <button id="btnDownloadPng" type="button" class="px-2.5 sm:px-3 py-1.5 rounded-lg border border-neutral-900 bg-white hover:bg-slate-50 text-neutral-900 text-xs font-semibold transition">
+          현재 장 PNG
+        </button>
+        <button id="btnDownloadAllPng" type="button" class="px-3 sm:px-3.5 py-1.5 rounded-lg bg-neutral-900 hover:bg-neutral-800 text-white text-xs font-semibold transition shadow-sm">
+          3장 ZIP 저장
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Workspace -->
+  <main class="max-w-6xl mx-auto px-4 sm:px-6 py-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+    <!-- Left Column: Phone-Width Exact-Canvas Carousel Preview -->
+    <section class="lg:col-span-7 flex flex-col items-center">
+      <!-- Preview Toolbar -->
+      <div class="w-full max-w-[500px] mb-3 flex flex-wrap items-center justify-between gap-2">
+        <div class="inline-flex rounded-lg bg-slate-200/80 p-1 text-[11px] sm:text-xs font-medium">
+          <button id="widthPhoneBtn" type="button" class="px-2.5 py-1 rounded-md bg-white text-neutral-900 shadow-sm transition">실제 폰 (375px)</button>
+          <button id="widthLargeBtn" type="button" class="px-2.5 py-1 rounded-md text-slate-600 hover:text-neutral-900 transition">크게 (500px)</button>
+        </div>
+        <div class="flex items-center gap-1.5">
+          <div class="inline-flex rounded-lg bg-slate-200/80 p-1 text-[11px] sm:text-xs font-medium">
+            <button id="viewFeedBtn" type="button" class="px-2 py-1 rounded-md bg-white text-neutral-900 shadow-sm transition">스레드 피드</button>
+            <button id="viewCardBtn" type="button" class="px-2 py-1 rounded-md text-slate-600 hover:text-neutral-900 transition">카드만</button>
+          </div>
+          <div class="inline-flex rounded-lg bg-slate-200/80 p-1 text-[11px] sm:text-xs font-medium">
+            <button id="ratio45Btn" type="button" class="px-2 py-1 rounded-md bg-white text-neutral-900 shadow-sm transition">4:5</button>
+            <button id="ratio11Btn" type="button" class="px-2 py-1 rounded-md text-slate-600 hover:text-neutral-900 transition">1:1</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Phone Simulation Container -->
+      <div id="phoneShell" class="w-full max-w-[375px] transition-all duration-200">
+        <div id="threadsFrame" class="w-full bg-white rounded-[28px] border border-slate-300/90 shadow-md p-3.5 transition-all">
+          <!-- Phone Status Bar -->
+          <div id="phoneStatusBar" class="flex items-center justify-between px-2 pb-2.5 mb-2 border-b border-slate-100 text-[11px] font-semibold text-slate-500">
+            <span>12:00</span>
+            <span class="text-[10px] tracking-wide text-slate-400">실제 저장 PNG 100% 동일 미리보기</span>
+            <span>5G · 100%</span>
+          </div>
+
+          <!-- Mock Threads Header -->
+          <div id="threadsHeader" class="flex items-start gap-2.5 mb-2.5">
+            <div class="w-8 h-8 rounded-full bg-neutral-900 text-white flex items-center justify-center text-[11px] font-extrabold shrink-0">VS</div>
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center justify-between gap-2">
+                <div class="flex items-center gap-1.5">
+                  <span class="text-[13px] font-bold text-neutral-900">issue.balance</span>
+                  <span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 font-medium">정치뉴스</span>
+                </div>
+                <span class="text-[11px] text-slate-400">방금 전</span>
+              </div>
+              <p id="threadsCaptionPreview" class="mt-1 text-[12px] leading-snug text-slate-800 whitespace-pre-line"></p>
+            </div>
+          </div>
+
+          <!-- Swipeable Exact-Canvas Carousel (Preview === Exported PNG) -->
+          <div class="relative group">
+            <div id="carouselTrack" class="carousel-track threads-peek rounded-xl">
+              <div class="carousel-slide">
+                <canvas id="slideCanvas0" width="1080" height="1350" class="w-full h-auto block rounded-xl shadow-xs"></canvas>
+              </div>
+              <div class="carousel-slide">
+                <canvas id="slideCanvas1" width="1080" height="1350" class="w-full h-auto block rounded-xl shadow-xs"></canvas>
+              </div>
+              <div class="carousel-slide">
+                <canvas id="slideCanvas2" width="1080" height="1350" class="w-full h-auto block rounded-xl shadow-xs"></canvas>
+              </div>
+            </div>
+
+            <!-- Slide Prev/Next Buttons -->
+            <button id="btnPrevSlide" type="button" aria-label="이전 장" class="absolute left-1.5 top-1/2 -translate-y-1/2 w-7 h-7 rounded-full bg-neutral-900/75 hover:bg-neutral-900 text-white flex items-center justify-center text-xs shadow transition disabled:opacity-25">
+              ‹
+            </button>
+            <button id="btnNextSlide" type="button" aria-label="다음 장" class="absolute right-1.5 top-1/2 -translate-y-1/2 w-7 h-7 rounded-full bg-neutral-900/75 hover:bg-neutral-900 text-white flex items-center justify-center text-xs shadow transition disabled:opacity-25">
+              ›
+            </button>
+          </div>
+
+          <!-- Carousel Dots & Slide Indicator -->
+          <div class="mt-2.5 flex items-center justify-between px-1">
+            <div class="flex items-center gap-1.5" id="slideDots">
+              <button type="button" data-slide="0" class="slide-dot w-5 h-1.5 rounded-full bg-neutral-900 transition-all" aria-label="1장"></button>
+              <button type="button" data-slide="1" class="slide-dot w-1.5 h-1.5 rounded-full bg-slate-300 transition-all" aria-label="2장"></button>
+              <button type="button" data-slide="2" class="slide-dot w-1.5 h-1.5 rounded-full bg-slate-300 transition-all" aria-label="3장"></button>
+            </div>
+            <span id="slideIndicatorText" class="text-[11px] font-semibold text-slate-500">1 / 3장 · 표지 한줄 대조</span>
+          </div>
+
+          <!-- Individual Guaranteed PNG Download Row -->
+          <div class="mt-2 grid grid-cols-3 gap-1.5">
+            <button id="btnSave1" type="button" class="py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[11px] font-semibold text-slate-700 transition">1장 PNG</button>
+            <button id="btnSave2" type="button" class="py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[11px] font-semibold text-slate-700 transition">2장 PNG</button>
+            <button id="btnSave3" type="button" class="py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[11px] font-semibold text-slate-700 transition">3장 PNG</button>
+          </div>
+
+          <!-- Mock Threads Action Bar -->
+          <div id="threadsFooter" class="mt-2.5 pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-400">
+            <div class="flex items-center gap-3.5">
+              <span>♡ 0</span>
+              <span>💬 댓글</span>
+              <span>↻ 리포스트</span>
+            </div>
+            <span id="resolutionLabel">1080×1350</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Right Column: 3-Slide Live Editor -->
+    <section class="lg:col-span-5 bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-5 space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+        <div>
+          <h2 class="text-sm font-bold text-neutral-900">슬라이드별 문구 수정</h2>
+          <p class="text-xs text-slate-500 mt-0.5">미리보기와 저장되는 PNG가 100% 동일합니다.</p>
+        </div>
+        <div class="flex items-center gap-1.5">
+          <button id="btnLoadSample" type="button" class="px-2.5 py-1 rounded-md bg-slate-100 hover:bg-slate-200 text-xs font-medium text-slate-700 transition">샘플</button>
+          <button id="btnClearForm" type="button" class="px-2.5 py-1 rounded-md bg-slate-100 hover:bg-slate-200 text-xs font-medium text-slate-700 transition">빈 양식</button>
+        </div>
+      </div>
+
+      <!-- Theme Selector -->
+      <div>
+        <label class="block text-xs font-semibold text-slate-600 mb-1.5">카드 톤 (정당 색 배제 · 무채색)</label>
+        <div class="grid grid-cols-3 gap-2 text-xs font-medium">
+          <button id="themeLightBtn" type="button" class="py-1.5 px-2 rounded-lg border-2 border-neutral-900 bg-white text-neutral-900 transition">화이트</button>
+          <button id="themeDarkBtn" type="button" class="py-1.5 px-2 rounded-lg border border-slate-200 bg-neutral-900 text-white transition">다크 차콜</button>
+          <button id="themePaperBtn" type="button" class="py-1.5 px-2 rounded-lg border border-slate-200 bg-[#f6f4ef] text-neutral-800 transition">페이퍼</button>
+        </div>
+      </div>
+
+      <!-- Editor Tabs -->
+      <div class="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-slate-100 text-xs font-semibold">
+        <button id="tabBtn0" type="button" class="py-1.5 rounded-lg bg-white text-neutral-900 shadow-sm transition">1장 · 표지</button>
+        <button id="tabBtn1" type="button" class="py-1.5 rounded-lg text-slate-500 hover:text-neutral-900 transition">2장 · 쟁점 대조</button>
+        <button id="tabBtn2" type="button" class="py-1.5 rounded-lg text-slate-500 hover:text-neutral-900 transition">3장 · 관전 포인트</button>
+      </div>
+
+      <!-- Tab Panel 0: Slide 1 -->
+      <div id="tabPanel0" class="space-y-2.5">
+        <div>
+          <label for="inS1Badge" class="block text-xs font-semibold text-slate-600 mb-1">페이지 개요 태그</label>
+          <input id="inS1Badge" type="text" class="w-full px-3 py-1.5 text-xs sm:text-sm rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-neutral-800" />
+        </div>
+        <div>
+          <label for="inS1Title" class="block text-xs font-semibold text-slate-600 mb-1">표지 이슈 제목</label>
+          <input id="inS1Title" type="text" class="w-full px-3 py-1.5 text-xs sm:text-sm rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-neutral-800" />
+        </div>
+        <div>
+          <label for="inS1Fact" class="block text-xs font-semibold text-slate-600 mb-1">1차 팩트 요약 (2~3줄)</label>
+          <textarea id="inS1Fact" rows="2" class="w-full px-3 py-1.5 text-xs sm:text-sm rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-neutral-800 resize-none"></textarea>
+        </div>
+        <div class="grid grid-cols-2 gap-2.5 pt-1">
+          <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
+            <label for="inS1LeftLabel" class="block text-[11px] font-bold text-neutral-800">왼쪽 주체</label>
+            <input id="inS1LeftLabel" type="text" class="w-full px-2 py-1 text-xs rounded-md border border-slate-300 bg-white" />
+            <label for="inS1LeftQuote" class="block text-[11px] text-slate-500">핵심 한줄 (큰 글씨)</label>
+            <textarea id="inS1LeftQuote" rows="2" class="w-full px-2 py-1 text-xs rounded-md border border-slate-300 bg-white resize-none"></textarea>
+            <label for="inS1LeftSub" class="block text-[11px] text-slate-500">보조 포인트 (줄바꿈 2개)</label>
+            <textarea id="inS1LeftSub" rows="2" class="w-full px-2 py-1 text-[11px] rounded-md border border-slate-300 bg-white resize-none"></textarea>
+          </div>
+          <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
+            <label for="inS1RightLabel" class="block text-[11px] font-bold text-neutral-800">오른쪽 주체</label>
+            <input id="inS1RightLabel" type="text" class="w-full px-2 py-1 text-xs rounded-md border border-slate-300 bg-white" />
+            <label for="inS1RightQuote" class="block text-[11px] text-slate-500">핵심 한줄 (큰 글씨)</label>
+            <textarea id="inS1RightQuote" rows="2" class="w-full px-2 py-1 text-xs rounded-md border border-slate-300 bg-white resize-none"></textarea>
+            <label for="inS1RightSub" class="block text-[11px] text-slate-500">보조 포인트 (줄바꿈 2개)</label>
+            <textarea id="inS1RightSub" rows="2" class="w-full px-2 py-1 text-[11px] rounded-md border border-slate-300 bg-white resize-none"></textarea>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab Panel 1: Slide 2 -->
+      <div id="tabPanel1" class="space-y-3 hidden">
+        <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+          <label for="inS2Topic1" class="block text-xs font-bold text-neutral-800">쟁점 1 제목</label>
+          <input id="inS2Topic1" type="text" class="w-full px-2.5 py-1 text-xs rounded-md border border-slate-300 bg-white" />
+          <div class="grid grid-cols-2 gap-2">
+            <div>
+              <input id="inS2T1LeftTag" type="text" class="w-full px-2 py-1 mb-1 text-[11px] font-semibold rounded border border-slate-300 bg-white" />
+              <textarea id="inS2T1LeftText" rows="3" class="w-full px-2 py-1 text-xs rounded border border-slate-300 bg-white resize-none"></textarea>
+            </div>
+            <div>
+              <input id="inS2T1RightTag" type="text" class="w-full px-2 py-1 mb-1 text-[11px] font-semibold rounded border border-slate-300 bg-white" />
+              <textarea id="inS2T1RightText" rows="3" class="w-full px-2 py-1 text-xs rounded border border-slate-300 bg-white resize-none"></textarea>
+            </div>
+          </div>
+        </div>
+
+        <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+          <label for="inS2Topic2" class="block text-xs font-bold text-neutral-800">쟁점 2 제목</label>
+          <input id="inS2Topic2" type="text" class="w-full px-2.5 py-1 text-xs rounded-md border border-slate-300 bg-white" />
+          <div class="grid grid-cols-2 gap-2">
+            <div>
+              <input id="inS2T2LeftTag" type="text" class="w-full px-2 py-1 mb-1 text-[11px] font-semibold rounded border border-slate-300 bg-white" />
+              <textarea id="inS2T2LeftText" rows="3" class="w-full px-2 py-1 text-xs rounded border border-slate-300 bg-white resize-none"></textarea>
+            </div>
+            <div>
+              <input id="inS2T2RightTag" type="text" class="w-full px-2 py-1 mb-1 text-[11px] font-semibold rounded border border-slate-300 bg-white" />
+              <textarea id="inS2T2RightText" rows="3" class="w-full px-2 py-1 text-xs rounded border border-slate-300 bg-white resize-none"></textarea>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab Panel 2: Slide 3 -->
+      <div id="tabPanel2" class="space-y-2.5 hidden">
+        <div>
+          <label for="inS3ThirdLabel" class="block text-xs font-semibold text-slate-600 mb-1">제3주체 제목</label>
+          <input id="inS3ThirdLabel" type="text" class="w-full px-3 py-1.5 text-xs sm:text-sm rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-neutral-800" />
+        </div>
+        <div>
+          <label for="inS3ThirdPoints" class="block text-xs font-semibold text-slate-600 mb-1">제3주체 입장 (줄바꿈으로 최대 2줄)</label>
+          <textarea id="inS3ThirdPoints" rows="3" class="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-neutral-800 resize-none"></textarea>
+        </div>
+        <div>
+          <label for="inS3Dissent" class="block text-xs font-semibold text-slate-600 mb-1">당내 변수 · 이견</label>
+          <input id="inS3Dissent" type="text" class="w-full px-3 py-1.5 text-xs sm:text-sm rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-neutral-800" />
+        </div>
+        <div>
+          <label for="inS3Schedule" class="block text-xs font-semibold text-slate-600 mb-1">다음 지켜볼 점</label>
+          <input id="inS3Schedule" type="text" class="w-full px-3 py-1.5 text-xs sm:text-sm rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-neutral-800" />
+        </div>
+        <div>
+          <label for="inFooter" class="block text-xs font-semibold text-slate-600 mb-1">3장 하단 문구</label>
+          <input id="inFooter" type="text" class="w-full px-3 py-1.5 text-xs sm:text-sm rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-neutral-800" />
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="fixed bottom-5 left-1/2 -translate-x-1/2 px-4 py-2.5 rounded-full bg-neutral-900 text-white text-xs sm:text-sm font-medium shadow-lg opacity-0 pointer-events-none transition-opacity duration-200 z-50"></div>
+
+  <script>
+    const SAMPLE_DATA = {
+      s1Badge: 'VS 뉴스 · 한눈에 보기',
+      s1Title: '조희대 대법원장 탄핵심판, 헌재 첫 공방 개시',
+      s1Fact: '12월 10일 탄핵안 가결 → 29일 오후 3시 헌재 첫 준비기일 개시 (재판관 9인 전원 참여 · 방청 경쟁률 19.6대 1)',
+      s1LeftLabel: '여당 · 탄핵소추단',
+      s1LeftQuote: '“사법부가 아닌 개인 소추, 직접 변론에 나와야”',
+      s1LeftSub: '2년간 누적된 6가지 헌법 의무 위반\n회피 없는 9인 재판부 유지 환영',
+      s1RightLabel: '야당 · 탄핵 반대',
+      s1RightQuote: '“탄핵 철회 및 재판관 회피로 공정성 확보해야”',
+      s1RightSub: '장외 1인 시위·대통령 입장 표명 촉구\n이해충돌 재판관 배제·변론 전 각하 요구',
+
+      s2Topic1: '01. 탄핵의 정당성',
+      s2T1LeftTag: '여당 측',
+      s2T1LeftText: '6가지 헌법 의무 위반에 따른 불가피한 소추',
+      s2T1RightTag: '야당 측',
+      s2T1RightText: '탄핵 철회 요구 및 대통령 직접 입장 표명 촉구',
+
+      s2Topic2: '02. 재판부 9인 전원 참여',
+      s2T2LeftTag: '여당 측',
+      s2T2LeftText: '회피 없는 재판부 유지는 상식적, 본안 집중',
+      s2T2RightTag: '야당 측',
+      s2T2RightText: '이해충돌 재판관 배제 및 변론 전 각하 요구',
+
+      s3ThirdLabel: '헌재 · 학생 집회 (정당과 분리)',
+      s3ThirdPoints: '헌재: 전원 심리 착수, 정식 기피 신청 시 재논의 여지\n학생 측: 49개 대학 결의(29일 오전 기준)·교복행진, 정당 개입 배제 명시',
+      s3Dissent: '여야 모두 탄핵 정국 대응을 두고 내부 이견 표출',
+      s3Schedule: '정식 기피 신청 여부 · 법관 증인 채택 및 심리 일정',
+      footer: '판단은 독자의 몫'
+    };
+
+    const EMPTY_DATA = {
+      s1Badge: 'VS 뉴스 · 한눈에 보기',
+      s1Title: '이슈 핵심 제목을 입력하세요',
+      s1Fact: '제목에 없는 핵심 배경 수치·상황을 1~2줄로 입력하세요',
+      s1LeftLabel: 'A 측 입장',
+      s1LeftQuote: '“A 측 핵심 주장 한 줄”',
+      s1LeftSub: '핵심 근거 1\n핵심 근거 2',
+      s1RightLabel: 'B 측 입장',
+      s1RightQuote: '“B 측 핵심 주장 한 줄”',
+      s1RightSub: '핵심 근거 1\n핵심 근거 2',
+
+      s2Topic1: '01. 첫 번째 쟁점',
+      s2T1LeftTag: 'A 측',
+      s2T1LeftText: 'A 측 핵심 근거 (25자 안팎 권장)',
+      s2T1RightTag: 'B 측',
+      s2T1RightText: 'B 측 핵심 근거 (25자 안팎 권장)',
+
+      s2Topic2: '02. 두 번째 쟁점',
+      s2T2LeftTag: 'A 측',
+      s2T2LeftText: 'A 측 두 번째 근거',
+      s2T2RightTag: 'B 측',
+      s2T2RightText: 'B 측 두 번째 근거',
+
+      s3ThirdLabel: '제3의 시선 (당사자·기관 등)',
+      s3ThirdPoints: '별도 주체 핵심 입장 1\n별도 주체 핵심 입장 2',
+      s3Dissent: '내부 이견이나 추가 변수',
+      s3Schedule: '앞으로 지켜볼 핵심 일정·변수',
+      footer: '판단은 독자의 몫'
+    };
+
+    const THEMES = {
+      light: {
+        bg: '#ffffff',
+        border: '#e2e8f0',
+        text: '#0f172a',
+        muted: '#475569',
+        subBg: '#f8fafc',
+        divider: '#cbd5e1',
+        badgeBg: '#f1f5f9',
+        badgeText: '#334155',
+        pillBg: '#0f172a',
+        pillText: '#ffffff',
+        factTagBg: '#0f172a',
+        factTagText: '#ffffff',
+        sideBadgeBg: '#e2e8f0',
+        sideBadgeText: '#0f172a'
+      },
+      dark: {
+        bg: '#121214',
+        border: '#27272a',
+        text: '#f4f4f5',
+        muted: '#a1a1aa',
+        subBg: '#1c1c1f',
+        divider: '#3f3f46',
+        badgeBg: '#27272a',
+        badgeText: '#d4d4d8',
+        pillBg: '#f4f4f5',
+        pillText: '#121214',
+        factTagBg: '#f4f4f5',
+        factTagText: '#121214',
+        sideBadgeBg: '#27272a',
+        sideBadgeText: '#f4f4f5'
+      },
+      paper: {
+        bg: '#f6f4ef',
+        border: '#d6d1c4',
+        text: '#1c1917',
+        muted: '#57534e',
+        subBg: '#ede9df',
+        divider: '#c7c0b0',
+        badgeBg: '#e7e2d5',
+        badgeText: '#44403c',
+        pillBg: '#1c1917',
+        pillText: '#f6f4ef',
+        factTagBg: '#1c1917',
+        factTagText: '#f6f4ef',
+        sideBadgeBg: '#ded8c9',
+        sideBadgeText: '#1c1917'
+      }
+    };
+
+    const state = {
+      ...SAMPLE_DATA,
+      ratio: '4:5',
+      theme: 'light',
+      viewMode: 'feed',
+      phoneWidth: 'phone',
+      activeSlide: 0
+    };
+
+    const $ = id => document.getElementById(id);
+
+    const els = {
+      phoneShell: $('phoneShell'),
+      phoneStatusBar: $('phoneStatusBar'),
+      threadsFrame: $('threadsFrame'),
+      threadsHeader: $('threadsHeader'),
+      threadsFooter: $('threadsFooter'),
+      threadsCaptionPreview: $('threadsCaptionPreview'),
+      carouselTrack: $('carouselTrack'),
+      slideCanvases: [$('slideCanvas0'), $('slideCanvas1'), $('slideCanvas2')],
+      slideDots: Array.from(document.querySelectorAll('.slide-dot')),
+      slideIndicatorText: $('slideIndicatorText'),
+      resolutionLabel: $('resolutionLabel'),
+      btnPrevSlide: $('btnPrevSlide'),
+      btnNextSlide: $('btnNextSlide'),
+
+      widthPhoneBtn: $('widthPhoneBtn'),
+      widthLargeBtn: $('widthLargeBtn'),
+      viewFeedBtn: $('viewFeedBtn'),
+      viewCardBtn: $('viewCardBtn'),
+      ratio45Btn: $('ratio45Btn'),
+      ratio11Btn: $('ratio11Btn'),
+      themeLightBtn: $('themeLightBtn'),
+      themeDarkBtn: $('themeDarkBtn'),
+      themePaperBtn: $('themePaperBtn'),
+      btnLoadSample: $('btnLoadSample'),
+      btnClearForm: $('btnClearForm'),
+      btnCopyThreads: $('btnCopyThreads'),
+      btnDownloadPng: $('btnDownloadPng'),
+      btnDownloadAllPng: $('btnDownloadAllPng'),
+
+      tabBtns: [$('tabBtn0'), $('tabBtn1'), $('tabBtn2')],
+      tabPanels: [$('tabPanel0'), $('tabPanel1'), $('tabPanel2')],
+
+      inputs: {
+        s1Badge: $('inS1Badge'),
+        s1Title: $('inS1Title'),
+        s1Fact: $('inS1Fact'),
+        s1LeftLabel: $('inS1LeftLabel'),
+        s1LeftQuote: $('inS1LeftQuote'),
+        s1LeftSub: $('inS1LeftSub'),
+        s1RightLabel: $('inS1RightLabel'),
+        s1RightQuote: $('inS1RightQuote'),
+        s1RightSub: $('inS1RightSub'),
+        s2Topic1: $('inS2Topic1'),
+        s2T1LeftTag: $('inS2T1LeftTag'),
+        s2T1LeftText: $('inS2T1LeftText'),
+        s2T1RightTag: $('inS2T1RightTag'),
+        s2T1RightText: $('inS2T1RightText'),
+        s2Topic2: $('inS2Topic2'),
+        s2T2LeftTag: $('inS2T2LeftTag'),
+        s2T2LeftText: $('inS2T2LeftText'),
+        s2T2RightTag: $('inS2T2RightTag'),
+        s2T2RightText: $('inS2T2RightText'),
+        s3ThirdLabel: $('inS3ThirdLabel'),
+        s3ThirdPoints: $('inS3ThirdPoints'),
+        s3Dissent: $('inS3Dissent'),
+        s3Schedule: $('inS3Schedule'),
+        footer: $('inFooter')
+      },
+      toast: $('toast')
+    };
+
+    let toastTimer = null;
+    function showToast(msg) {
+      els.toast.textContent = msg;
+      els.toast.classList.remove('opacity-0');
+      els.toast.classList.add('opacity-100');
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => {
+        els.toast.classList.remove('opacity-100');
+        els.toast.classList.add('opacity-0');
+      }, 2200);
+    }
+
+    function syncInputsFromState() {
+      Object.entries(els.inputs).forEach(([key, el]) => {
+        el.value = state[key] || '';
+      });
+    }
+
+    function buildThreadsCaption() {
+      return `[VS 뉴스] ${state.s1Title}\n\n옆으로 넘겨 양쪽 핵심 주장을 한눈에 비교해 보세요.\n여러분은 어느 쪽 논리에 더 공감하시나요?`;
+    }
+
+    // Korean word-aware text wrapper (matches CSS word-break: keep-all)
+    function wrapText(ctx, text, maxWidth) {
+      const words = (text || '').trim().split(/\s+/).filter(Boolean);
+      const lines = [];
+      let current = '';
+
+      for (const word of words) {
+        const test = current ? `${current} ${word}` : word;
+        if (ctx.measureText(test).width <= maxWidth) {
+          current = test;
+        } else {
+          if (current) lines.push(current);
+          if (ctx.measureText(word).width <= maxWidth) {
+            current = word;
+          } else {
+            // Single word wider than maxWidth: break by char
+            let part = '';
+            for (const ch of word) {
+              if (ctx.measureText(part + ch).width > maxWidth && part) {
+                lines.push(part);
+                part = ch;
+              } else {
+                part += ch;
+              }
+            }
+            current = part;
+          }
+        }
+      }
+      if (current) lines.push(current);
+      return lines;
+    }
+
+    function roundRect(ctx, x, y, w, h, r) {
+      ctx.beginPath();
+      ctx.moveTo(x + r, y);
+      ctx.arcTo(x + w, y, x + w, y + h, r);
+      ctx.arcTo(x + w, y + h, x, y + h, r);
+      ctx.arcTo(x, y + h, x, y, r);
+      ctx.arcTo(x, y, x + w, y, r);
+      ctx.closePath();
+    }
+
+    // SINGLE SOURCE OF TRUTH: Auto-fit tight boxes + vertically centered editorial composition
+    function drawSlide(canvas, slideIdx) {
+      const W = 1080;
+      const H = state.ratio === '4:5' ? 1350 : 1080;
+      if (canvas.width !== W) canvas.width = W;
+      if (canvas.height !== H) canvas.height = H;
+
+      const t = THEMES[state.theme];
+      const ctx = canvas.getContext('2d');
+      const fontStack = "'Inter', 'Noto Sans CJK KR', 'Noto Sans KR', -apple-system, 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif";
+      const padX = 58; // Clean horizontal page margin (~5.4% of width; vertical breathing room naturally ~2x)
+      const topBarY = 50;
+      const is45 = state.ratio === '4:5';
+
+      // Background & crisp outer border
+      ctx.fillStyle = t.bg;
+      ctx.fillRect(0, 0, W, H);
+      ctx.strokeStyle = t.border;
+      ctx.lineWidth = 4;
+      ctx.strokeRect(2, 2, W - 4, H - 4);
+
+      // Top bar (fixed at top)
+      const badgeLabel = slideIdx === 0 ? state.s1Badge : (slideIdx === 1 ? 'VS 뉴스 · 핵심 쟁점' : 'VS 뉴스 · 관전 포인트');
+      ctx.font = `700 28px ${fontStack}`;
+      const bW = ctx.measureText(badgeLabel).width + 40;
+      ctx.fillStyle = t.badgeBg;
+      roundRect(ctx, padX, topBarY, bW, 50, 12);
+      ctx.fill();
+      ctx.strokeStyle = t.border;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.fillStyle = t.badgeText;
+      ctx.textBaseline = 'middle';
+      ctx.fillText(badgeLabel, padX + 20, topBarY + 26);
+
+      ctx.font = `800 28px ${fontStack}`;
+      ctx.fillStyle = t.muted;
+      ctx.textAlign = 'right';
+      ctx.fillText(`${slideIdx + 1} / 3`, W - padX, topBarY + 26);
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+
+      // Footer (fixed at bottom)
+      const footerY = H - 84;
+      const drawFooter = (rightText) => {
+        ctx.strokeStyle = t.border;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(padX, footerY);
+        ctx.lineTo(W - padX, footerY);
+        ctx.stroke();
+        ctx.fillStyle = t.muted;
+        ctx.font = `700 27px ${fontStack}`;
+        ctx.fillText('VS 뉴스 · @issue.balance', padX, footerY + 22);
+        ctx.textAlign = 'right';
+        ctx.fillText(rightText, W - padX, footerY + 22);
+        ctx.textAlign = 'left';
+      };
+
+      const contentTopLimit = topBarY + 66;
+      const contentBottomLimit = footerY - 20;
+      const availH = contentBottomLimit - contentTopLimit;
+      const contentW = W - padX * 2;
+
+      if (slideIdx === 0) {
+        // --- MEASURE SLIDE 1 ---
+        const titleSize = is45 ? 64 : 52;
+        const titleLH = is45 ? 78 : 64;
+        ctx.font = `800 ${titleSize}px ${fontStack}`;
+        const titleLines = wrapText(ctx, state.s1Title, contentW).slice(0, 2);
+        const titleH = titleLines.length * titleLH;
+
+        const factSize = is45 ? 32 : 26;
+        const factLH = is45 ? 44 : 36;
+        ctx.font = `600 ${factSize}px ${fontStack}`;
+        const factLines = wrapText(ctx, state.s1Fact, contentW - 148).slice(0, 3);
+        const factBoxH = Math.max(82, factLines.length * factLH + 34);
+
+        const boxGap = 20;
+        const boxW = (contentW - boxGap) / 2;
+        const innerPadOuter = 26;
+        const innerPadCenter = 38;
+        const textW = boxW - innerPadOuter - innerPadCenter;
+        const cardPadY = is45 ? 28 : 20;
+        const labelSize = is45 ? 36 : 30;
+        const qSize = is45 ? 46 : 36;
+        const qLH = is45 ? 60 : 46;
+        const sSize = is45 ? 34 : 27;
+        const sLH = is45 ? 46 : 36;
+
+        const measureSide = (quote, subText) => {
+          ctx.font = `800 ${qSize}px ${fontStack}`;
+          const qLines = wrapText(ctx, quote, textW).slice(0, 4);
+          ctx.font = `600 ${sSize}px ${fontStack}`;
+          const subs = (subText || '').split('\n').map(v => v.trim()).filter(Boolean).slice(0, 2);
+          const subLineGroups = subs.map(item => wrapText(ctx, item, textW - 22).slice(0, 3));
+
+          let h = cardPadY;
+          h += is45 ? 52 : 44; // label + divider gap
+          h += is45 ? 24 : 16; // after divider
+          h += qLines.length * qLH;
+          if (subLineGroups.length > 0) {
+            h += is45 ? 20 : 12;
+            subLineGroups.forEach((lines, idx) => {
+              h += lines.length * sLH + (idx < subLineGroups.length - 1 ? (is45 ? 12 : 8) : 0);
+            });
+          }
+          h += cardPadY;
+          return { h, qLines, subLineGroups };
+        };
+
+        const leftM = measureSide(state.s1LeftQuote, state.s1LeftSub);
+        const rightM = measureSide(state.s1RightQuote, state.s1RightSub);
+        const sideCardH = Math.max(leftM.h, rightM.h);
+
+        const gapTitleFact = is45 ? 22 : 14;
+        const gapFactCards = is45 ? 26 : 18;
+        const totalH = titleH + gapTitleFact + factBoxH + gapFactCards + sideCardH;
+
+        // Vertically center the whole content cluster inside the page frame
+        let y = contentTopLimit + Math.max(12, Math.round((availH - totalH) / 2));
+
+        // Draw Title
+        ctx.font = `800 ${titleSize}px ${fontStack}`;
+        ctx.fillStyle = t.text;
+        titleLines.forEach(line => {
+          ctx.fillText(line, padX, y);
+          y += titleLH;
+        });
+
+        // Draw Fact Box (tight fit)
+        y += gapTitleFact;
+        ctx.fillStyle = t.subBg;
+        roundRect(ctx, padX, y, contentW, factBoxH, 16);
+        ctx.fill();
+        ctx.strokeStyle = t.border;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        ctx.fillStyle = t.factTagBg;
+        roundRect(ctx, padX + 18, y + 18, 94, 40, 8);
+        ctx.fill();
+        ctx.fillStyle = t.factTagText;
+        ctx.font = `800 21px ${fontStack}`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('FACT', padX + 65, y + 39);
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'top';
+
+        ctx.fillStyle = t.muted;
+        ctx.font = `600 ${factSize}px ${fontStack}`;
+        factLines.forEach((line, i) => ctx.fillText(line, padX + 128, y + 17 + i * factLH));
+
+        // Draw Left & Right Auto-Fit Cards
+        y += factBoxH + gapFactCards;
+        const colTop = y;
+        const midX = W / 2;
+
+        [padX, midX + boxGap / 2].forEach(bx => {
+          ctx.fillStyle = t.subBg;
+          roundRect(ctx, bx, colTop, boxW, sideCardH, 20);
+          ctx.fill();
+          ctx.strokeStyle = t.border;
+          ctx.lineWidth = 2;
+          ctx.stroke();
+        });
+
+        // Center VS Pill
+        const vsY = colTop + sideCardH / 2;
+        ctx.fillStyle = t.pillBg;
+        ctx.beginPath();
+        ctx.arc(midX, vsY, 34, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = t.bg;
+        ctx.lineWidth = 7;
+        ctx.stroke();
+        ctx.fillStyle = t.pillText;
+        ctx.font = `800 24px ${fontStack}`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('VS', midX, vsY + 1);
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'top';
+
+        const drawSide = (bx, label, m, isLeft) => {
+          const x = bx + (isLeft ? innerPadOuter : innerPadCenter);
+          let cy = colTop + cardPadY;
+
+          ctx.fillStyle = t.text;
+          ctx.font = `800 ${labelSize}px ${fontStack}`;
+          ctx.fillText(label, x, cy);
+
+          cy += is45 ? 52 : 44;
+          ctx.strokeStyle = t.border;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(x, cy);
+          ctx.lineTo(x + textW, cy);
+          ctx.stroke();
+          cy += is45 ? 24 : 16;
+
+          ctx.fillStyle = t.text;
+          ctx.font = `800 ${qSize}px ${fontStack}`;
+          m.qLines.forEach(line => {
+            ctx.fillText(line, x, cy);
+            cy += qLH;
+          });
+
+          if (m.subLineGroups.length > 0) {
+            cy += is45 ? 20 : 12;
+            ctx.fillStyle = t.muted;
+            ctx.font = `600 ${sSize}px ${fontStack}`;
+            m.subLineGroups.forEach((lines, idx) => {
+              ctx.fillText('·', x, cy);
+              lines.forEach(line => {
+                ctx.fillText(line, x + 20, cy);
+                cy += sLH;
+              });
+              if (idx < m.subLineGroups.length - 1) cy += is45 ? 12 : 8;
+            });
+          }
+        };
+
+        drawSide(padX, state.s1LeftLabel, leftM, true);
+        drawSide(midX + boxGap / 2, state.s1RightLabel, rightM, false);
+        drawFooter('밀어서 핵심 쟁점 →');
+
+      } else if (slideIdx === 1) {
+        // --- MEASURE SLIDE 2 (Auto-fit tight issue boxes + centered vertically) ---
+        const headSize = is45 ? 54 : 44;
+        const headH = is45 ? 64 : 52;
+        const topicSize = is45 ? 40 : 33;
+        const tagSize = is45 ? 33 : 27;
+        const bodySize = is45 ? 43 : 34;
+        const bodyLH = is45 ? 58 : 45;
+        const boxPadX = 30;
+        const boxPadY = is45 ? 28 : 22;
+        const midX = W / 2;
+        const halfW = midX - (padX + boxPadX) - 24;
+
+        const measureIssue = (lText, rText) => {
+          ctx.font = `700 ${bodySize}px ${fontStack}`;
+          const lLines = wrapText(ctx, lText, halfW).slice(0, 5);
+          const rLines = wrapText(ctx, rText, halfW).slice(0, 5);
+          const maxLines = Math.max(1, lLines.length, rLines.length);
+          const topPart = boxPadY + (is45 ? 58 : 48) + (is45 ? 22 : 16) + (is45 ? 50 : 40);
+          const h = topPart + maxLines * bodyLH + boxPadY;
+          return { h, lLines, rLines };
+        };
+
+        const m1 = measureIssue(state.s2T1LeftText, state.s2T1RightText);
+        const m2 = measureIssue(state.s2T2LeftText, state.s2T2RightText);
+        const gapHead = is45 ? 30 : 20;
+        const gapBoxes = is45 ? 26 : 18;
+        const totalH = headH + gapHead + m1.h + gapBoxes + m2.h;
+
+        let y = contentTopLimit + Math.max(12, Math.round((availH - totalH) / 2));
+
+        ctx.font = `800 ${headSize}px ${fontStack}`;
+        ctx.fillStyle = t.text;
+        ctx.fillText('가장 크게 부딪히는 2가지 쟁점', padX, y);
+        y += headH + gapHead;
+
+        const drawIssue = (topY, title, lTag, rTag, m) => {
+          ctx.fillStyle = t.subBg;
+          roundRect(ctx, padX, topY, contentW, m.h, 20);
+          ctx.fill();
+          ctx.strokeStyle = t.border;
+          ctx.lineWidth = 2;
+          ctx.stroke();
+
+          ctx.fillStyle = t.text;
+          ctx.font = `800 ${topicSize}px ${fontStack}`;
+          ctx.fillText(title, padX + boxPadX, topY + boxPadY);
+
+          const divY = topY + boxPadY + (is45 ? 58 : 48);
+          ctx.strokeStyle = t.border;
+          ctx.beginPath();
+          ctx.moveTo(padX + boxPadX, divY);
+          ctx.lineTo(W - padX - boxPadX, divY);
+          ctx.stroke();
+
+          const sideTop = divY + (is45 ? 22 : 16);
+          ctx.strokeStyle = t.divider;
+          ctx.beginPath();
+          ctx.moveTo(midX, sideTop);
+          ctx.lineTo(midX, topY + m.h - boxPadY);
+          ctx.stroke();
+
+          const drawCol = (sx, tag, lines) => {
+            ctx.fillStyle = t.muted;
+            ctx.font = `800 ${tagSize}px ${fontStack}`;
+            ctx.fillText(tag, sx, sideTop);
+
+            ctx.fillStyle = t.text;
+            ctx.font = `700 ${bodySize}px ${fontStack}`;
+            let ty = sideTop + (is45 ? 50 : 40);
+            lines.forEach(line => {
+              ctx.fillText(line, sx, ty);
+              ty += bodyLH;
+            });
+          };
+
+          drawCol(padX + boxPadX, lTag, m.lLines);
+          drawCol(midX + 24, rTag, m.rLines);
+        };
+
+        drawIssue(y, state.s2Topic1, state.s2T1LeftTag, state.s2T1RightTag, m1);
+        drawIssue(y + m1.h + gapBoxes, state.s2Topic2, state.s2T2LeftTag, state.s2T2RightTag, m2);
+        drawFooter('밀어서 관전 포인트 →');
+
+      } else {
+        // --- MEASURE SLIDE 3 (Auto-fit tight boxes + centered vertically) ---
+        const headSize = is45 ? 54 : 44;
+        const headH = is45 ? 64 : 52;
+        const boxPadX = 30;
+        const boxPadY = is45 ? 26 : 20;
+        const b1TitleSize = is45 ? 38 : 31;
+        const b1TextSize = is45 ? 40 : 31;
+        const b1LH = is45 ? 54 : 42;
+        const subLabelSize = is45 ? 30 : 25;
+        const subTextSize = is45 ? 40 : 32;
+        const subLH = is45 ? 54 : 42;
+
+        // Measure Box 1
+        ctx.font = `600 ${b1TextSize}px ${fontStack}`;
+        const pts = (state.s3ThirdPoints || '').split('\n').map(s => s.trim()).filter(Boolean).slice(0, 2);
+        const ptGroups = pts.map(pt => wrapText(ctx, pt, contentW - boxPadX * 2 - 34).slice(0, 3));
+        let b1H = boxPadY + (is45 ? 62 : 50);
+        ptGroups.forEach((lines, idx) => {
+          b1H += lines.length * b1LH + (idx < ptGroups.length - 1 ? (is45 ? 18 : 12) : 0);
+        });
+        b1H += boxPadY;
+
+        // Measure Box 2 & 3
+        ctx.font = `700 ${subTextSize}px ${fontStack}`;
+        const dLines = wrapText(ctx, state.s3Dissent, contentW - boxPadX * 2).slice(0, 2);
+        const b2H = boxPadY + (is45 ? 48 : 38) + Math.max(1, dLines.length) * subLH + boxPadY;
+
+        ctx.font = `800 ${subTextSize}px ${fontStack}`;
+        const sLines = wrapText(ctx, state.s3Schedule, contentW - boxPadX * 2).slice(0, 2);
+        const b3H = boxPadY + (is45 ? 48 : 38) + Math.max(1, sLines.length) * subLH + boxPadY;
+
+        const gapHead = is45 ? 28 : 18;
+        const gapBoxes = is45 ? 22 : 16;
+        const totalH = headH + gapHead + b1H + gapBoxes + b2H + gapBoxes + b3H;
+
+        let y = contentTopLimit + Math.max(12, Math.round((availH - totalH) / 2));
+
+        ctx.font = `800 ${headSize}px ${fontStack}`;
+        ctx.fillStyle = t.text;
+        ctx.fillText('여야 밖의 움직임과 남은 변수', padX, y);
+        y += headH + gapHead;
+
+        // Draw Box 1
+        ctx.fillStyle = t.subBg;
+        roundRect(ctx, padX, y, contentW, b1H, 20);
+        ctx.fill();
+        ctx.strokeStyle = t.border;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        ctx.fillStyle = t.text;
+        ctx.font = `800 ${b1TitleSize}px ${fontStack}`;
+        ctx.fillText(state.s3ThirdLabel, padX + boxPadX, y + boxPadY);
+
+        let py = y + boxPadY + (is45 ? 62 : 50);
+        ctx.font = `600 ${b1TextSize}px ${fontStack}`;
+        ptGroups.forEach((lines, idx) => {
+          ctx.fillStyle = t.muted;
+          ctx.fillText('•', padX + boxPadX, py);
+          ctx.fillStyle = t.text;
+          lines.forEach(line => {
+            ctx.fillText(line, padX + boxPadX + 32, py);
+            py += b1LH;
+          });
+          if (idx < ptGroups.length - 1) py += is45 ? 18 : 12;
+        });
+
+        y += b1H + gapBoxes;
+
+        // Draw Box 2
+        ctx.fillStyle = t.subBg;
+        roundRect(ctx, padX, y, contentW, b2H, 20);
+        ctx.fill();
+        ctx.strokeStyle = t.border;
+        ctx.stroke();
+        ctx.fillStyle = t.muted;
+        ctx.font = `800 ${subLabelSize}px ${fontStack}`;
+        ctx.fillText('당내 변수 · 이견', padX + boxPadX, y + boxPadY);
+        ctx.fillStyle = t.text;
+        ctx.font = `700 ${subTextSize}px ${fontStack}`;
+        let dy = y + boxPadY + (is45 ? 48 : 38);
+        dLines.forEach(line => {
+          ctx.fillText(line, padX + boxPadX, dy);
+          dy += subLH;
+        });
+
+        y += b2H + gapBoxes;
+
+        // Draw Box 3
+        ctx.fillStyle = t.subBg;
+        roundRect(ctx, padX, y, contentW, b3H, 20);
+        ctx.fill();
+        ctx.strokeStyle = t.border;
+        ctx.stroke();
+        ctx.fillStyle = t.muted;
+        ctx.font = `800 ${subLabelSize}px ${fontStack}`;
+        ctx.fillText('다음 지켜볼 점', padX + boxPadX, y + boxPadY);
+        ctx.fillStyle = t.text;
+        ctx.font = `800 ${subTextSize}px ${fontStack}`;
+        let sy = y + boxPadY + (is45 ? 48 : 38);
+        sLines.forEach(line => {
+          ctx.fillText(line, padX + boxPadX, sy);
+          sy += subLH;
+        });
+
+        drawFooter(state.footer || '판단은 독자의 몫');
+      }
+    }
+
+    function goToSlide(index, smooth = true) {
+      const clamped = Math.max(0, Math.min(2, index));
+      state.activeSlide = clamped;
+      const slideEl = els.carouselTrack.children[clamped];
+      if (slideEl) {
+        els.carouselTrack.scrollTo({
+          left: slideEl.offsetLeft,
+          behavior: smooth ? 'smooth' : 'auto'
+        });
+      }
+      updateSlideUI();
+    }
+
+    function updateSlideUI() {
+      const idx = state.activeSlide;
+      els.slideDots.forEach((dot, i) => {
+        const active = i === idx;
+        dot.classList.toggle('w-5', active);
+        dot.classList.toggle('bg-neutral-900', active);
+        dot.classList.toggle('w-1.5', !active);
+        dot.classList.toggle('bg-slate-300', !active);
+      });
+      els.btnPrevSlide.disabled = idx === 0;
+      els.btnNextSlide.disabled = idx === 2;
+      const labels = ['1 / 3장 · 표지 한줄 대조', '2 / 3장 · 핵심 쟁점 대조', '3 / 3장 · 관전 포인트'];
+      els.slideIndicatorText.textContent = labels[idx];
+
+      els.tabBtns.forEach((btn, i) => {
+        const active = i === idx;
+        btn.classList.toggle('bg-white', active);
+        btn.classList.toggle('text-neutral-900', active);
+        btn.classList.toggle('shadow-sm', active);
+        btn.classList.toggle('text-slate-500', !active);
+      });
+      els.tabPanels.forEach((panel, i) => {
+        panel.classList.toggle('hidden', i !== idx);
+      });
+    }
+
+    function render() {
+      const isPhone = state.phoneWidth === 'phone';
+      const isFeed = state.viewMode === 'feed';
+
+      els.phoneShell.classList.toggle('max-w-[375px]', isPhone);
+      els.phoneShell.classList.toggle('max-w-[500px]', !isPhone);
+      els.phoneStatusBar.style.display = (isPhone && isFeed) ? 'flex' : 'none';
+
+      els.threadsHeader.style.display = isFeed ? 'flex' : 'none';
+      els.threadsFooter.style.display = isFeed ? 'flex' : 'none';
+      els.carouselTrack.classList.toggle('threads-peek', isFeed);
+      els.threadsFrame.classList.toggle('bg-white', isFeed);
+      els.threadsFrame.classList.toggle('bg-transparent', !isFeed);
+      els.threadsFrame.classList.toggle('border', isFeed);
+      els.threadsFrame.classList.toggle('shadow-md', isFeed);
+      els.threadsFrame.classList.toggle('p-3.5', isFeed);
+      els.threadsFrame.classList.toggle('p-0', !isFeed);
+
+      els.resolutionLabel.textContent = state.ratio === '4:5' ? '1080×1350' : '1080×1080';
+
+      const setPill = (btn, active) => {
+        btn.classList.toggle('bg-white', active);
+        btn.classList.toggle('text-neutral-900', active);
+        btn.classList.toggle('shadow-sm', active);
+        btn.classList.toggle('text-slate-600', !active);
+      };
+      setPill(els.widthPhoneBtn, isPhone);
+      setPill(els.widthLargeBtn, !isPhone);
+      setPill(els.viewFeedBtn, isFeed);
+      setPill(els.viewCardBtn, !isFeed);
+      setPill(els.ratio45Btn, state.ratio === '4:5');
+      setPill(els.ratio11Btn, state.ratio === '1:1');
+
+      [
+        [els.themeLightBtn, state.theme === 'light'],
+        [els.themeDarkBtn, state.theme === 'dark'],
+        [els.themePaperBtn, state.theme === 'paper']
+      ].forEach(([btn, active]) => {
+        btn.classList.toggle('ring-2', active);
+        btn.classList.toggle('ring-neutral-900', active);
+        btn.classList.toggle('ring-offset-1', active);
+      });
+
+      // Draw exact 1:1 canvases
+      els.slideCanvases.forEach((cv, idx) => drawSlide(cv, idx));
+      els.threadsCaptionPreview.textContent = buildThreadsCaption();
+      updateSlideUI();
+    }
+
+    // Export helpers (read directly from the visible canvases!)
+    function canvasToUint8Array(canvas) {
+      const dataUrl = canvas.toDataURL('image/png');
+      const bin = atob(dataUrl.split(',')[1]);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return bytes;
+    }
+
+    function triggerBlobDownload(blob, filename) {
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+    }
+
+    function buildBaseFilename() {
+      const now = new Date();
+      const pad2 = n => String(n).padStart(2, '0');
+      const dateStr = `${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}`;
+      const timeStr = `${pad2(now.getHours())}${pad2(now.getMinutes())}`;
+      const slug = (state.s1Title || 'issue')
+        .replace(/[^\p{L}\p{N}\s]/gu, '')
+        .trim()
+        .replace(/\s+/g, '_')
+        .slice(0, 18) || 'issue';
+      return `VSNEWS_${dateStr}_${timeStr}_${slug}`;
+    }
+
+    function downloadSlidePng(idx) {
+      const bytes = canvasToUint8Array(els.slideCanvases[idx]);
+      const blob = new Blob([bytes], { type: 'image/png' });
+      triggerBlobDownload(blob, `${buildBaseFilename()}_0${idx + 1}.png`);
+    }
+
+    const CRC_TABLE = (() => {
+      const tbl = new Uint32Array(256);
+      for (let n = 0; n < 256; n++) {
+        let c = n;
+        for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+        tbl[n] = c >>> 0;
+      }
+      return tbl;
+    })();
+
+    function crc32(bytes) {
+      let c = 0xffffffff;
+      for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+      return (c ^ 0xffffffff) >>> 0;
+    }
+
+    function buildZipBlob(files) {
+      const enc = new TextEncoder();
+      const localParts = [];
+      const centralParts = [];
+      let offset = 0;
+
+      files.forEach(({ name, data }) => {
+        const nameBytes = enc.encode(name);
+        const crc = crc32(data);
+        const size = data.length;
+
+        const local = new ArrayBuffer(30 + nameBytes.length);
+        const lv = new DataView(local);
+        lv.setUint32(0, 0x04034b50, true);
+        lv.setUint16(4, 20, true);
+        lv.setUint16(6, 0, true);
+        lv.setUint16(8, 0, true);
+        lv.setUint16(10, 0, true);
+        lv.setUint16(12, 0, true);
+        lv.setUint32(14, crc, true);
+        lv.setUint32(18, size, true);
+        lv.setUint32(22, size, true);
+        lv.setUint16(26, nameBytes.length, true);
+        lv.setUint16(28, 0, true);
+        new Uint8Array(local, 30).set(nameBytes);
+
+        localParts.push(new Uint8Array(local), data);
+
+        const central = new ArrayBuffer(46 + nameBytes.length);
+        const cv = new DataView(central);
+        cv.setUint32(0, 0x02014b50, true);
+        cv.setUint16(4, 20, true);
+        cv.setUint16(6, 20, true);
+        cv.setUint16(8, 0, true);
+        cv.setUint16(10, 0, true);
+        cv.setUint16(12, 0, true);
+        cv.setUint16(14, 0, true);
+        cv.setUint32(16, crc, true);
+        cv.setUint32(20, size, true);
+        cv.setUint32(24, size, true);
+        cv.setUint16(28, nameBytes.length, true);
+        cv.setUint16(30, 0, true);
+        cv.setUint16(32, 0, true);
+        cv.setUint16(34, 0, true);
+        cv.setUint16(36, 0, true);
+        cv.setUint32(38, 0, true);
+        cv.setUint32(42, offset, true);
+        new Uint8Array(central, 46).set(nameBytes);
+
+        centralParts.push(new Uint8Array(central));
+        offset += 30 + nameBytes.length + size;
+      });
+
+      const centralSize = centralParts.reduce((a, b) => a + b.length, 0);
+      const eocd = new ArrayBuffer(22);
+      const ev = new DataView(eocd);
+      ev.setUint32(0, 0x06054b50, true);
+      ev.setUint16(4, 0, true);
+      ev.setUint16(6, 0, true);
+      ev.setUint16(8, files.length, true);
+      ev.setUint16(10, files.length, true);
+      ev.setUint32(12, centralSize, true);
+      ev.setUint32(16, offset, true);
+      ev.setUint16(20, 0, true);
+
+      return new Blob([...localParts, ...centralParts, new Uint8Array(eocd)], { type: 'application/zip' });
+    }
+
+    // Bind inputs
+    Object.entries(els.inputs).forEach(([key, el]) => {
+      el.addEventListener('input', () => {
+        state[key] = el.value;
+        render();
+      });
+    });
+
+    // Carousel scroll sync
+    let scrollTimeout = null;
+    els.carouselTrack.addEventListener('scroll', () => {
+      if (scrollTimeout) clearTimeout(scrollTimeout);
+      scrollTimeout = setTimeout(() => {
+        const scrollLeft = els.carouselTrack.scrollLeft;
+        const slides = Array.from(els.carouselTrack.children);
+        let closest = 0;
+        let minDiff = Infinity;
+        slides.forEach((s, i) => {
+          const diff = Math.abs(s.offsetLeft - scrollLeft);
+          if (diff < minDiff) {
+            minDiff = diff;
+            closest = i;
+          }
+        });
+        if (closest !== state.activeSlide) {
+          state.activeSlide = closest;
+          updateSlideUI();
+        }
+      }, 60);
+    });
+
+    els.btnPrevSlide.addEventListener('click', () => goToSlide(state.activeSlide - 1));
+    els.btnNextSlide.addEventListener('click', () => goToSlide(state.activeSlide + 1));
+    els.slideDots.forEach(dot => dot.addEventListener('click', () => goToSlide(Number(dot.dataset.slide))));
+    els.tabBtns.forEach((btn, i) => btn.addEventListener('click', () => goToSlide(i)));
+
+    els.widthPhoneBtn.addEventListener('click', () => { state.phoneWidth = 'phone'; render(); goToSlide(state.activeSlide, false); });
+    els.widthLargeBtn.addEventListener('click', () => { state.phoneWidth = 'large'; render(); goToSlide(state.activeSlide, false); });
+    els.viewFeedBtn.addEventListener('click', () => { state.viewMode = 'feed'; render(); goToSlide(state.activeSlide, false); });
+    els.viewCardBtn.addEventListener('click', () => { state.viewMode = 'card'; render(); goToSlide(state.activeSlide, false); });
+    els.ratio45Btn.addEventListener('click', () => { state.ratio = '4:5'; render(); });
+    els.ratio11Btn.addEventListener('click', () => { state.ratio = '1:1'; render(); });
+
+    els.themeLightBtn.addEventListener('click', () => { state.theme = 'light'; render(); });
+    els.themeDarkBtn.addEventListener('click', () => { state.theme = 'dark'; render(); });
+    els.themePaperBtn.addEventListener('click', () => { state.theme = 'paper'; render(); });
+
+    els.btnLoadSample.addEventListener('click', () => {
+      Object.assign(state, SAMPLE_DATA);
+      syncInputsFromState();
+      render();
+      showToast('오늘 현안 샘플을 불러왔습니다.');
+    });
+
+    els.btnClearForm.addEventListener('click', () => {
+      Object.assign(state, EMPTY_DATA);
+      syncInputsFromState();
+      render();
+      showToast('빈 양식으로 초기화했습니다.');
+    });
+
+    els.btnCopyThreads.addEventListener('click', () => {
+      const text = buildThreadsCaption();
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(() => showToast('스레드 본문을 복사했습니다.')).catch(() => fallbackCopy(text));
+      } else {
+        fallbackCopy(text);
+      }
+    });
+
+    function fallbackCopy(text) {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+        showToast('스레드 본문을 복사했습니다.');
+      } catch (e) {
+        showToast('복사에 실패했습니다. 직접 드래그해 복사해 주세요.');
+      }
+      document.body.removeChild(ta);
+    }
+
+    els.btnDownloadPng.addEventListener('click', () => {
+      downloadSlidePng(state.activeSlide);
+      showToast(`${state.activeSlide + 1}장 PNG 저장 완료`);
+    });
+
+    els.btnDownloadAllPng.addEventListener('click', () => {
+      const base = buildBaseFilename();
+      const files = [0, 1, 2].map(idx => ({
+        name: `${base}_0${idx + 1}.png`,
+        data: canvasToUint8Array(els.slideCanvases[idx])
+      }));
+      const zipBlob = buildZipBlob(files);
+      triggerBlobDownload(zipBlob, `${base}.zip`);
+      showToast(`${base}.zip 저장 완료 (3장 포함)`);
+    });
+
+    $('btnSave1').addEventListener('click', () => { downloadSlidePng(0); showToast('1장 PNG 저장 완료'); });
+    $('btnSave2').addEventListener('click', () => { downloadSlidePng(1); showToast('2장 PNG 저장 완료'); });
+    $('btnSave3').addEventListener('click', () => { downloadSlidePng(2); showToast('3장 PNG 저장 완료'); });
+
+    // Re-draw once webfont finishes loading so Inter/Korean metrics match 100%
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(() => render());
+    }
+
+    syncInputsFromState();
+    render();
+
+    // Headless Playwright hook for 100% identical automated rendering
+    window.renderVsNews = function(payload, themeName = 'light', ratio = '4:5') {
+      if (payload && typeof payload === 'object') {
+        Object.keys(state).forEach(k => {
+          if (payload[k] !== undefined && payload[k] !== null) {
+            state[k] = Array.isArray(payload[k]) ? payload[k].join('\n') : String(payload[k]);
+          }
+        });
+      }
+      if (THEMES[themeName]) state.theme = themeName;
+      if (ratio === '4:5' || ratio === '1:1') state.ratio = ratio;
+      syncInputsFromState();
+      render();
+      return {
+        caption: buildThreadsCaption(),
+        baseFilename: buildBaseFilename(),
+        slides: [0, 1, 2].map(i => document.getElementById('slideCanvas' + i).toDataURL('image/png'))
+      };
+    };
+  </script>
+</body>
+</html>
