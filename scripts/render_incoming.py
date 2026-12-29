@@ -60,8 +60,8 @@ def _git_commit_and_push(msg: str) -> None:
     diff = subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=ROOT)
     if diff.returncode != 0:
         subprocess.run(["git", "commit", "-m", msg], cwd=ROOT, check=True)
-        subprocess.run(["git", "pull", "--rebase", "--autostash"], cwd=ROOT, check=False)
-        subprocess.run(["git", "push"], cwd=ROOT, check=True)
+        subprocess.run(["git", "pull", "--rebase", "--autostash", "origin", "main"], cwd=ROOT, check=True)
+        subprocess.run(["git", "push", "origin", "HEAD:main"], cwd=ROOT, check=True)
 
 
 def run() -> None:
@@ -88,6 +88,12 @@ def run() -> None:
             now_str = datetime.now(KST).strftime("%Y%m%d_%H%M")
             h = hashlib.sha1(vs_json.get("s1Title", "issue").encode("utf-8")).hexdigest()[:6]
             draft_id = f"vsnews_{now_str}_{h}"
+
+        # Idempotent guard: skip if already rendered in an earlier run
+        if (archive_dir / f"{draft_id}.json").exists():
+            print(f"Skipping already-rendered incoming draft: {draft_id}")
+            inc_path.unlink()
+            continue
 
         for old_png in draft_dir.glob("*.png"):
             old_png.unlink()
