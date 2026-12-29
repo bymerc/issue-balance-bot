@@ -1,0 +1,52 @@
+{
+  "draft_id": "vsnews_20261230_0009_fe64d5",
+  "display_filename": "VSNEWS_20261229_1510_가맹점주_단체협상권_31일_시행",
+  "created_kst": "2026-12-30 00:10",
+  "category": "사회·교육·노동",
+  "issue_cluster": "가맹점주 단체협상권 시행",
+  "queue_type": "general",
+  "is_update": false,
+  "caption": "[VS 뉴스] 가맹점주 단체협상권 31일 시행\n\n옆으로 넘겨 양쪽 핵심 주장을 한눈에 비교해 보세요.\n여러분은 어느 쪽 논리에 더 공감하시나요?",
+  "topic_tag": "사회",
+  "image_urls": [
+    "https://bymerc.github.io/issue-balance-bot/media/vsnews_20261230_0009_fe64d5/slide_01.png",
+    "https://bymerc.github.io/issue-balance-bot/media/vsnews_20261230_0009_fe64d5/slide_02.png",
+    "https://bymerc.github.io/issue-balance-bot/media/vsnews_20261230_0009_fe64d5/slide_03.png"
+  ],
+  "vs_json": {
+    "s1Badge": "VS 뉴스 · 한눈에 보기",
+    "s1Title": "가맹점주 단체협상권 31일 시행",
+    "s1Fact": "12월 29일 국무회의를 통과한 개정 가맹사업법 시행령이 31일부터 시행되며, 공정위 등록 점주단체가 본사에 거래조건 협의를 요청할 수 있게 됐습니다.",
+    "s1LeftLabel": "찬성 측",
+    "s1LeftQuote": "“협상력 격차를 줄여 거래 공정성을 높인다”",
+    "s1LeftSub": "영세 브랜드 사각지대 해소\n불공정 거래 관행 예방 기대",
+    "s1RightLabel": "반대 측",
+    "s1RightQuote": "“단체 난립으로 본사 경영 부담이 커진다”",
+    "s1RightSub": "잦은 협의 요구로 의사결정 지연\n영업기밀 유출·계약 자율성 위축",
+    "s2Topic1": "01. 등록 기준 완화의 적정성",
+    "s2T1LeftTag": "찬성 측",
+    "s2T1LeftText": "가맹점 50개 미만 소규모 브랜드도 5명만 모이면 단체를 꾸릴 수 있게 문턱을 낮췄습니다.",
+    "s2T1RightTag": "반대 측",
+    "s2T1RightText": "입법예고 당시 30명 기준이 대폭 축소돼 브랜드 내 소수 복수 단체가 난립할 수 있습니다.",
+    "s2Topic2": "02. 협의 의무화와 제재 수위",
+    "s2T2LeftTag": "찬성 측",
+    "s2T2LeftText": "본사가 14일 내 협의에 응하지 않으면 시정명령을 받도록 해 실효성을 확보했습니다.",
+    "s2T2RightTag": "반대 측",
+    "s2T2RightText": "식자재 납품단가·판촉비 분담까지 의무 협의 대상이 돼 본사 수익성과 탄력성이 떨어집니다.",
+    "s3ThirdLabel": "공정위 및 점주단체 보완 요구",
+    "s3ThirdPoints": "공정위: 한국공정거래조정원 등록 절차를 통해 대표성 없는 단체 남용을 걸러낸다는 방침\n가맹점주협의회: 시행령 통과는 환영하면서도 동일 사안 재협의 제한 조항은 보완을 요구",
+    "s3Dissent": "외식·화장품·편의점 등 업종별 가맹 구조 차이에 따른 초기 현장 혼선 가능성도 거론됨",
+    "s3Schedule": "12월 31일 시행 이후 첫 등록 단체 출범과 본사·점주 간 초기 협의 사례 주목",
+    "footer": "판단은 독자의 몫",
+    "threadsTopicTag": "사회",
+    "category": "사회·교육·노동",
+    "issueCluster": "가맹점주 단체협상권 시행",
+    "sourceUrls": [
+      "https://www.mk.co.kr/news/economy/12245414",
+      "https://news.google.com/rss/articles/CBMiYEFVX3lxTE1MaFhfbnhxSzVuaEo4UDdkLWI3OEVnZ2EzdkdrX1U1YU56b2FqV3RlS0ZXTl9pNy0xbzZ2dURkWGZmbzU0X3ZOUGZzdE9UeXAxSVUza2xkbnZyRGRWWkxrVQ?oc=5",
+      "https://news.google.com/rss/articles/CBMigAFBVV95cUxQNzNrdjd1UVpBZnpUb1lpbklVVUw3UmJfUVVyd1BjNWRoZ1IwRUpxS0hOSnVISWtYMFFjRUZpX2ZkOU5zeC1YN29FWUNHaE1feW5mcm5IcWs4ZjhkWF9nOE1BRDVvem9tX3hOcHJIbzcyY1JhZXI2ZFAycUxfR1FTYQ?oc=5"
+    ],
+    "queueType": "general",
+    "draftId": "vsnews_20261230_0009_fe64d5"
+  }
+}
