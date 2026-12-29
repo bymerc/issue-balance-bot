@@ -4,14 +4,17 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from google import genai
+from google.genai import errors as genai_errors
 from google.genai import types
 
 KST = timezone(timedelta(hours=9))
 MODEL_NAME = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+FALLBACK_MODELS = [m.strip() for m in os.getenv("GEMINI_FALLBACK_MODELS", "gemini-2.5-flash-lite").split(",") if m.strip()]
 
 PASS1_SYSTEM = """당신은 한국 중립 시사 채널 '이슈밸(@issue.balance)'의 'VS 뉴스' 수석 에디터입니다.
 아래 기사 목록에서 오늘 양측 입장이 가장 선명하게 맞붙는 핵심 이슈 1건을 선정해 3장 캐러셀용 JSON을 작성하세요.
@@ -74,6 +77,35 @@ def _extract_json(text: str) -> dict[str, Any]:
     return json.loads(cleaned)
 
 
+def _call_with_retry(
+    client: genai.Client,
+    contents: str,
+    config: types.GenerateContentConfig,
+) -> Any:
+    models_to_try = [MODEL_NAME] + [m for m in FALLBACK_MODELS if m != MODEL_NAME]
+    last_exc: Exception | None = None
+    for model in models_to_try:
+        for attempt in range(1, 4):
+            try:
+                return client.models.generate_content(
+                    model=model,
+                    contents=contents,
+                    config=config,
+                )
+            except genai_errors.APIError as exc:
+                last_exc = exc
+                code = getattr(exc, "code", None)
+                if code in (429, 500, 502, 503, 504):
+                    wait_sec = 5 * attempt
+                    print(f"[Gemini] {model} HTTP {code} (attempt {attempt}/3), retrying in {wait_sec}s...")
+                    time.sleep(wait_sec)
+                    continue
+                raise
+    if last_exc:
+        raise last_exc
+    raise RuntimeError("Gemini generation failed with no model available.")
+
+
 def generate_vs_news_json(
     articles: list[dict[str, Any]],
     posted_titles: list[str],
@@ -92,8 +124,8 @@ def generate_vs_news_json(
         f"이미 발행한 이슈(중복 금지): {posted_text}{topic_hint}\n\n"
         f"수집된 최신 기사 목록:\n{articles_text}"
     )
-    res1 = client.models.generate_content(
-        model=MODEL_NAME,
+    res1 = _call_with_retry(
+        client,
         contents=p1_prompt,
         config=types.GenerateContentConfig(
             system_instruction=PASS1_SYSTEM,
@@ -108,8 +140,8 @@ def generate_vs_news_json(
         f"[1차 초안 JSON]\n{json.dumps(draft1, ensure_ascii=False, indent=2)}\n\n"
         f"[원문 기사 목록]\n{articles_text}"
     )
-    res2 = client.models.generate_content(
-        model=MODEL_NAME,
+    res2 = _call_with_retry(
+        client,
         contents=p2_prompt,
         config=types.GenerateContentConfig(
             system_instruction=PASS2_SYSTEM,
