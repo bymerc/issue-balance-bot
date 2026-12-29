@@ -110,12 +110,14 @@ def fetch_queue_status() -> dict[str, Any]:
                 pass
     eff_gen = gen_cnt + inc_gen
     eff_glob = glob_cnt + inc_glob
+    manual_reqs = data.get("manual_requests") or []
+    data["manual_count"] = len(manual_reqs)
     data["effective_general_count"] = eff_gen
     data["effective_global_count"] = eff_glob
     data["need_general"] = max(0, TARGET_GENERAL - eff_gen)
     data["need_global"] = max(0, TARGET_GLOBAL - eff_glob)
-    # Quota-efficient batch trigger: only wake agent when general <= 1 or global == 0
-    data["should_refill"] = (not data.get("paused", False)) and (eff_gen <= 1 or eff_glob == 0)
+    # Quota-efficient batch trigger: immediate for manual topics, or batch-fill when general <= 1 or global == 0
+    data["should_refill"] = (len(manual_reqs) > 0) or ((not data.get("paused", False)) and (eff_gen <= 1 or eff_glob == 0))
     return data
 
 
@@ -198,6 +200,20 @@ def _find_duplicate_match(issue_cluster: str, title: str, records: list[dict[str
 
 def cmd_status(_args: argparse.Namespace) -> None:
     print(json.dumps(fetch_queue_status(), ensure_ascii=False, indent=2))
+
+
+def cmd_ack_manual(args: argparse.Namespace) -> None:
+    env = _load_dotenv()
+    url = f"{_worker_url(env)}/queue/ack-manual"
+    secret = _admin_secret(env)
+    r = requests.post(
+        url,
+        headers={"X-Admin-Secret": secret, "Content-Type": "application/json"},
+        json={"ids": args.ids},
+        timeout=15,
+    )
+    r.raise_for_status()
+    print(r.text)
 
 
 def cmd_collect(args: argparse.Namespace) -> None:
@@ -365,6 +381,9 @@ def main() -> None:
 
     sub.add_parser("status")
 
+    p_ack = sub.add_parser("ack-manual")
+    p_ack.add_argument("--ids", nargs="+", required=True)
+
     p_col = sub.add_parser("collect")
     p_col.add_argument("--mode", choices=["general", "global"], default="general")
     p_col.add_argument("--out", default="/tmp/issue_balance_bundle.json")
@@ -385,6 +404,8 @@ def main() -> None:
     args = parser.parse_args()
     if args.cmd == "status":
         cmd_status(args)
+    elif args.cmd == "ack-manual":
+        cmd_ack_manual(args)
     elif args.cmd == "collect":
         cmd_collect(args)
     elif args.cmd == "search":

@@ -79,17 +79,18 @@ function extractSenderId(update) {
 
 async function loadState(env) {
   if (!env.QUEUE_KV) {
-    return { paused: false, general: [], global: [], dispatched: [] };
+    return { paused: false, general: [], global: [], dispatched: [], manual_requests: [] };
   }
   const raw = await env.QUEUE_KV.get(STATE_KEY, "json");
   if (!raw || typeof raw !== "object") {
-    return { paused: false, general: [], global: [], dispatched: [] };
+    return { paused: false, general: [], global: [], dispatched: [], manual_requests: [] };
   }
   return {
     paused: Boolean(raw.paused),
     general: Array.isArray(raw.general) ? raw.general : [],
     global: Array.isArray(raw.global) ? raw.global : [],
     dispatched: Array.isArray(raw.dispatched) ? raw.dispatched : [],
+    manual_requests: Array.isArray(raw.manual_requests) ? raw.manual_requests : [],
   };
 }
 
@@ -100,6 +101,7 @@ async function saveState(env, state) {
     general: state.general.slice(-20),
     global: state.global.slice(-20),
     dispatched: state.dispatched.slice(-50),
+    manual_requests: (state.manual_requests || []).slice(-20),
   };
   await env.QUEUE_KV.put(STATE_KEY, JSON.stringify(trimmed));
 }
@@ -179,12 +181,18 @@ function formatQueueMessage(state, hhmm) {
   const globLines = state.global.length
     ? state.global.map((x, i) => `  ${i + 1}. [글로벌] ${x.title || x.draft_id}`).join("\n")
     : "  (비어 있음)";
+  const manualList = state.manual_requests || [];
+  const manualSection = manualList.length
+    ? `\n\n🔎 Antigravity 생성 대기 중인 수동 주제 (${manualList.length}건)\n` +
+      manualList.map((x, i) => `  ${i + 1}. ${x.topic}`).join("\n")
+    : "";
   return (
     `📋 이슈밸 예약 큐 현황\n` +
     `${statusLine}\n` +
     `⏰ 다음 슬롯: ${findNextSlot(hhmm)}\n\n` +
     `📌 일과 일반 큐 (${state.general.length}/3)\n${genLines}\n\n` +
-    `🌍 새벽 글로벌 큐 (${state.global.length}/2)\n${globLines}\n\n` +
+    `🌍 새벽 글로벌 큐 (${state.global.length}/2)\n${globLines}` +
+    `${manualSection}\n\n` +
     `명령어: /큐 · /일시정지 · /재개 · /주제 <키워드>`
   );
 }
@@ -236,23 +244,34 @@ async function handleTextCommand(env, msg, allowedId, nowMs) {
     if (!arg) {
       await tgApi(env, "sendMessage", {
         chat_id: chatId,
-        text: "사용법: /주제 서울 토지거래허가구역 연장",
+        text: "사용법: /주제 서울 토지거래허가구역 연장\n(글로벌 큐 지정: /주제 글로벌 미국 관세 정책)",
       });
       return;
     }
-    const res = await triggerGithubManualTopic(env, arg);
-    if (res.ok) {
-      await tgApi(env, "sendMessage", {
-        chat_id: chatId,
-        text: `🔎 수동 주제 '${arg}' 초안 생성을 시작했습니다! (약 1~2분 뒤 미리보기 도착)`,
-      });
-    } else {
-      const errText = (await res.text().catch(() => "")).slice(0, 250);
-      await tgApi(env, "sendMessage", {
-        chat_id: chatId,
-        text: `⚠️ 수동 주제 실행 실패 (HTTP ${res.status})\n${errText}`,
-      });
+    let queueType = "general";
+    let topicText = arg;
+    if (arg.startsWith("글로벌 ")) {
+      queueType = "global";
+      topicText = arg.slice("글로벌 ".length).trim();
     }
+    const state = await loadState(env);
+    const reqId = `man_${nowMs}_${Math.random().toString(36).slice(2, 6)}`;
+    state.manual_requests.push({
+      id: reqId,
+      topic: topicText,
+      queue_type: queueType,
+      requested_at: nowMs,
+      requested_kst: kst.dateTimeStr,
+    });
+    await saveState(env, state);
+    await tgApi(env, "sendMessage", {
+      chat_id: chatId,
+      text:
+        `🔎 수동 주제 요청 등록 완료 (Antigravity 상위 모델)\n` +
+        `• 주제: ${topicText}\n` +
+        `• 대상 큐: ${queueType === "global" ? "새벽 글로벌 큐" : "일과 일반 큐"}\n` +
+        `⏱ 로컬 자동화가 활성화되어 있으면 최대 5분 내에 생성 시작 → 렌더링 후 미리보기가 도착합니다.`,
+    });
     return;
   }
 
@@ -344,7 +363,11 @@ export default {
     }
 
     // Admin queue endpoints (used by GitHub Actions render_incoming & local Antigravity pre-gate)
-    if (url.pathname === "/queue/status" || url.pathname === "/queue/enqueue") {
+    if (
+      url.pathname === "/queue/status" ||
+      url.pathname === "/queue/enqueue" ||
+      url.pathname === "/queue/ack-manual"
+    ) {
       const adminSecret = request.headers.get("X-Admin-Secret") || "";
       if (!env.TELEGRAM_WEBHOOK_SECRET || !timingSafeEqual(adminSecret, env.TELEGRAM_WEBHOOK_SECRET)) {
         return new Response("Forbidden", { status: 403 });
@@ -365,11 +388,33 @@ export default {
             paused: state.paused,
             general_count: state.general.length,
             global_count: state.global.length,
+            manual_count: state.manual_requests.length,
             general: state.general,
             global: state.global,
+            manual_requests: state.manual_requests,
             now_kst: kst.dateTimeStr,
             next_slot_kst: findNextSlot(kst.hhmm),
           }),
+          { headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      if (request.method === "POST" && url.pathname === "/queue/ack-manual") {
+        let body;
+        try {
+          body = await request.json();
+        } catch {
+          return new Response("Bad Request", { status: 400 });
+        }
+        const ids = new Set(Array.isArray(body?.ids) ? body.ids.map(String) : []);
+        const state = await loadState(env);
+        const before = state.manual_requests.length;
+        state.manual_requests = state.manual_requests.filter((x) => !ids.has(String(x.id)));
+        if (state.manual_requests.length !== before) {
+          await saveState(env, state);
+        }
+        return new Response(
+          JSON.stringify({ ok: true, removed: before - state.manual_requests.length, remaining: state.manual_requests.length }),
           { headers: { "Content-Type": "application/json" } },
         );
       }

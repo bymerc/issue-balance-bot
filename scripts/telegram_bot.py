@@ -121,6 +121,43 @@ def _api(method: str) -> str:
     return f"https://api.telegram.org/bot{token}/{method}"
 
 
+def _post_with_retry(
+    method: str,
+    data: dict[str, Any] | None = None,
+    files: dict[str, Any] | None = None,
+    timeout: int = 30,
+    attempts: int = 4,
+) -> requests.Response:
+    """POST to Telegram Bot API with retry/backoff for transient TLS/connection resets."""
+    last_exc: Exception | None = None
+    for attempt in range(1, attempts + 1):
+        try:
+            resp = requests.post(
+                _api(method),
+                data=data,
+                files=files,
+                timeout=timeout,
+            )
+            if resp.status_code in (429, 500, 502, 503, 504) and attempt < attempts:
+                wait_sec = 2 * attempt
+                print(f"[Telegram] {method} HTTP {resp.status_code} (attempt {attempt}/{attempts}), retrying in {wait_sec}s...")
+                time.sleep(wait_sec)
+                continue
+            resp.raise_for_status()
+            return resp
+        except requests.RequestException as exc:
+            last_exc = exc
+            if attempt < attempts:
+                wait_sec = 2 * attempt
+                print(f"[Telegram] {method} {type(exc).__name__} (attempt {attempt}/{attempts}), retrying in {wait_sec}s...")
+                time.sleep(wait_sec)
+                continue
+            raise
+    if last_exc:
+        raise last_exc
+    raise RuntimeError(f"Telegram {method} failed unexpectedly")
+
+
 def _safe_callback_token(draft_id: str) -> str:
     """Return an ASCII token guaranteed to keep callback_data well under Telegram's 64-byte limit."""
     ascii_only = "".join(ch for ch in draft_id if ch.isascii() and (ch.isalnum() or ch in ("_", "-")))
@@ -136,8 +173,7 @@ def send_text(text: str, reply_markup: dict[str, Any] | None = None) -> dict[str
     }
     if reply_markup:
         payload["reply_markup"] = json.dumps(reply_markup, ensure_ascii=False)
-    r = requests.post(_api("sendMessage"), data=payload, timeout=30)
-    r.raise_for_status()
+    r = _post_with_retry("sendMessage", data=payload, timeout=30)
     return r.json()
 
 
@@ -188,13 +224,12 @@ def send_preview_only(
         media.append(item)
         files[attach_key] = (path.name, path.read_bytes(), "image/png")
 
-    r = requests.post(
-        _api("sendMediaGroup"),
+    _post_with_retry(
+        "sendMediaGroup",
         data={"chat_id": chat_id, "media": json.dumps(media, ensure_ascii=False)},
         files=files,
         timeout=60,
     )
-    r.raise_for_status()
 
     prompt_text = (
         f"📌 스레드 본문 미리보기 (주제 태그: #{topic_tag})\n\n"
@@ -233,13 +268,12 @@ def send_queued_preview(
         media.append(item)
         files[attach_key] = (path.name, path.read_bytes(), "image/png")
 
-    r = requests.post(
-        _api("sendMediaGroup"),
+    _post_with_retry(
+        "sendMediaGroup",
         data={"chat_id": chat_id, "media": json.dumps(media, ensure_ascii=False)},
         files=files,
         timeout=60,
     )
-    r.raise_for_status()
 
     prompt_text = (
         f"🗂 자동발행 예약 큐 등록 완료 (#{topic_tag})\n"
@@ -285,13 +319,12 @@ def send_preview_and_wait_approval(
         media.append(item)
         files[attach_key] = (path.name, path.read_bytes(), "image/png")
 
-    r = requests.post(
-        _api("sendMediaGroup"),
+    _post_with_retry(
+        "sendMediaGroup",
         data={"chat_id": chat_id, "media": json.dumps(media, ensure_ascii=False)},
         files=files,
         timeout=60,
     )
-    r.raise_for_status()
 
     prompt_text = (
         f"📌 스레드 본문 미리보기 (주제 태그: #{topic_tag})\n\n"

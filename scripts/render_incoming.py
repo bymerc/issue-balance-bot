@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import subprocess
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -23,21 +24,29 @@ DEFAULT_WORKER_URL = "https://issue-balance-telegram-webhook.bymerc-issue-balanc
 def _enqueue_worker(meta: dict[str, Any], queue_type: str) -> dict[str, Any]:
     base_url = (os.getenv("WEBHOOK_BASE_URL") or DEFAULT_WORKER_URL).rstrip("/")
     secret = os.environ["TELEGRAM_WEBHOOK_SECRET"]
-    r = requests.post(
-        f"{base_url}/queue/enqueue",
-        headers={"X-Admin-Secret": secret, "Content-Type": "application/json"},
-        json={
-            "draft_id": meta["draft_id"],
-            "title": meta["vs_json"]["s1Title"],
-            "category": meta.get("category", ""),
-            "issue_cluster": meta.get("issue_cluster", ""),
-            "created_kst": meta.get("created_kst", ""),
-            "queue_type": queue_type,
-        },
-        timeout=20,
-    )
-    r.raise_for_status()
-    return r.json()
+    payload = {
+        "draft_id": meta["draft_id"],
+        "title": meta["vs_json"]["s1Title"],
+        "category": meta.get("category", ""),
+        "issue_cluster": meta.get("issue_cluster", ""),
+        "created_kst": meta.get("created_kst", ""),
+        "queue_type": queue_type,
+    }
+    for attempt in range(1, 4):
+        try:
+            r = requests.post(
+                f"{base_url}/queue/enqueue",
+                headers={"X-Admin-Secret": secret, "Content-Type": "application/json"},
+                json=payload,
+                timeout=20,
+            )
+            r.raise_for_status()
+            return r.json()
+        except requests.RequestException:
+            if attempt == 3:
+                raise
+            time.sleep(2 * attempt)
+    raise RuntimeError("Failed to enqueue draft")
 
 
 def _git_commit_and_push(msg: str) -> None:
