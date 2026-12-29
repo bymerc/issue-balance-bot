@@ -1,0 +1,44 @@
+{
+  "draft_id": "vsnews_20261229_2236_f25664",
+  "display_filename": "VSNEWS_20261229_1336_조희대_대법원장_탄핵심판_첫_변론",
+  "created_kst": "2026-12-29 22:36",
+  "caption": "[VS 뉴스] 조희대 대법원장 탄핵심판 첫 변론준비기일 공방\n\n옆으로 넘겨 양쪽 핵심 주장을 한눈에 비교해 보세요.\n여러분은 어느 쪽 논리에 더 공감하시나요?",
+  "topic_tag": "정치뉴스",
+  "image_urls": [
+    "https://bymerc.github.io/issue-balance-bot/media/vsnews_20261229_2236_f25664/slide_01.png",
+    "https://bymerc.github.io/issue-balance-bot/media/vsnews_20261229_2236_f25664/slide_02.png",
+    "https://bymerc.github.io/issue-balance-bot/media/vsnews_20261229_2236_f25664/slide_03.png"
+  ],
+  "vs_json": {
+    "s1Badge": "VS 뉴스 · 한눈에 보기",
+    "s1Title": "조희대 대법원장 탄핵심판 첫 변론준비기일 공방",
+    "s1Fact": "2026년 12월 29일 헌법재판소가 조희대 대법원장 탄핵심판 첫 변론준비기일을 열고 국회 소추단과 대법원장 측의 입장을 청취했다.",
+    "s1LeftLabel": "국회 소추단 측",
+    "s1LeftQuote": "“사법부의 독립성을 훼손하고 위법 행위를 저질렀다”",
+    "s1LeftSub": "6개 탄핵소추 사유의 정당성 강조\n법원행정처 자료 제출 요구",
+    "s1RightLabel": "대법원장 대변 측",
+    "s1RightQuote": "“특정 판결에 불만을 품은 사법부 공격이자 정치보복”",
+    "s1RightSub": "사법부 독립과 법치주의 수호 호소\n탄핵 심판 절차의 부당성 주장",
+    "s2Topic1": "01. 탄핵소추 사유 적정성",
+    "s2T1LeftTag": "국회 측",
+    "s2T1LeftText": "6가지 탄핵소추 사유와 대법관 격려금 등의 위법성을 입증하겠다는 입장이다.",
+    "s2T1RightTag": "조희대 측",
+    "s2T1RightText": "소추 사유가 명확하지 않으며 사법부에 대한 부당한 압박이라는 입장이다.",
+    "s2Topic2": "02. 관련 자료 제출 공방",
+    "s2T2LeftTag": "국회 측",
+    "s2T2LeftText": "법원행정처의 자료 제출 불응을 지적하며 관련 문서 확보가 필요하다는 입장이다.",
+    "s2T2RightTag": "조희대 측",
+    "s2T2RightText": "존재하지 않는 회의록 등을 요구하는 등 무리한 자료 요구라는 입장이다.",
+    "s3ThirdLabel": "헌법재판소 및 사회 각계",
+    "s3ThirdPoints": "헌법재판소: 2026년 12월 29일 첫 변론준비기일에서 국회 측에 6개 소추 사유별 보완을 요구함\n대학가: 인천대·계명대 등 일부 대학에서 대법원장 탄핵소추 규탄 결의안이 가결됨",
+    "s3Dissent": "고등학교 학생회 연합회 등에서 정치보복 중단과 탄핵 반대 목소리를 제기함",
+    "s3Schedule": "오는 2027년 1월 12일 조희대 대법원장 탄핵심판 제2차 준비기일 개최 예정",
+    "footer": "판단은 독자의 몫",
+    "threadsTopicTag": "정치뉴스",
+    "sourceUrls": [
+      "https://www.yna.co.kr/view/AKR20261229174500004",
+      "https://www.yna.co.kr/view/AKR20261229173800004",
+      "https://www.yna.co.kr/view/AKR20261229125252004"
+    ]
+  }
+}
