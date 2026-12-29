@@ -35,10 +35,10 @@ PASS1_SYSTEM = """당신은 한국 중립 시사 채널 '이슈밸(@issue.balanc
   "s1Fact": "제목에 없는 1차 팩트 요약 1~2줄 (50~80자)",
   "s1LeftLabel": "왼쪽 주체 (예: 여당 · 추진 측)",
   "s1LeftQuote": "“왼쪽 핵심 주장 한 줄 (22~30자)”",
-  "s1LeftSub": "보조 근거 1 (18~26자)\n보조 근거 2 (18~26자)",
+  "s1LeftSub": "보조 근거 1 (18~26자)\\n보조 근거 2 (18~26자)",
   "s1RightLabel": "오른쪽 주체 (예: 야당 · 반대 측)",
   "s1RightQuote": "“오른쪽 핵심 주장 한 줄 (22~30자)”",
-  "s1RightSub": "보조 근거 1 (18~26자)\n보조 근거 2 (18~26자)",
+  "s1RightSub": "보조 근거 1 (18~26자)\\n보조 근거 2 (18~26자)",
   "s2Topic1": "01. 첫 번째 핵심 쟁점 (10~18자)",
   "s2T1LeftTag": "왼쪽 측 (3~6자)",
   "s2T1LeftText": "왼쪽 논리 22~32자",
@@ -50,7 +50,7 @@ PASS1_SYSTEM = """당신은 한국 중립 시사 채널 '이슈밸(@issue.balanc
   "s2T2RightTag": "오른쪽 측 (3~6자)",
   "s2T2RightText": "오른쪽 논리 22~32자",
   "s3ThirdLabel": "제3주체 또는 기관 (정당과 분리)",
-  "s3ThirdPoints": "주체1: 핵심 입장 (25~38자)\n주체2: 핵심 입장 (25~38자)",
+  "s3ThirdPoints": "주체1: 핵심 입장 (25~38자)\\n주체2: 핵심 입장 (25~38자)",
   "s3Dissent": "내부 이견이나 추가 변수 1줄 (20~35자)",
   "s3Schedule": "향후 지켜볼 일정·변수 1줄 (20~35자)",
   "footer": "판단은 독자의 몫",
@@ -74,7 +74,12 @@ def _extract_json(text: str) -> dict[str, Any]:
     m = re.search(r"```(?:json)?\s*(\{.*\})\s*```", cleaned, re.DOTALL)
     if m:
         cleaned = m.group(1)
-    return json.loads(cleaned)
+    else:
+        start = cleaned.find("{")
+        end = cleaned.rfind("}")
+        if start != -1 and end != -1 and end > start:
+            cleaned = cleaned[start : end + 1]
+    return json.loads(cleaned, strict=False)
 
 
 def _call_with_retry(
