@@ -129,7 +129,7 @@ def run() -> None:
             caption=meta["caption"],
             topic_tag=meta["topic_tag"],
             draft_id=draft_id,
-            wait_minutes=int(os.getenv("APPROVAL_WAIT_MINUTES", "15")),
+            wait_minutes=int(os.getenv("APPROVAL_WAIT_MINUTES", "60")),
         )
 
     if decision != "approved":

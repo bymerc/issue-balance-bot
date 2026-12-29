@@ -173,7 +173,7 @@ def send_preview_and_wait_approval(
     caption: str,
     topic_tag: str,
     draft_id: str,
-    wait_minutes: int = 15,
+    wait_minutes: int = 60,
 ) -> str:
     chat_id = os.environ["TELEGRAM_CHAT_ID"]
     cb_token = _safe_callback_token(draft_id)
