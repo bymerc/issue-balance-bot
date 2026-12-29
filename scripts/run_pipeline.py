@@ -12,7 +12,7 @@ from pathlib import Path
 
 import requests
 
-from collect_news import collect_articles, load_posted_history
+from collect_news import collect_articles, load_posted_history, load_recent_archive_drafts
 from render_cards import render_three_slides
 from summarize_2pass import generate_vs_news_json
 from telegram_bot import (
@@ -100,12 +100,18 @@ def run() -> None:
 
     history_path = ROOT / "data" / "posted_history.json"
     posted_history = load_posted_history(history_path)
+    recent_drafts = load_recent_archive_drafts(ROOT / "drafts" / "archive", days=5)
 
     articles = collect_articles()
     if not articles:
         raise RuntimeError("No recent news articles collected from RSS feeds.")
 
-    vs_json = generate_vs_news_json(articles, posted_history, manual_topic=manual_topic)
+    vs_json = generate_vs_news_json(
+        articles,
+        posted_history,
+        manual_topic=manual_topic,
+        recent_drafts=recent_drafts,
+    )
 
     draft_dir = ROOT / "drafts" / "latest"
     for old_png in draft_dir.glob("*.png"):
@@ -136,6 +142,7 @@ def run() -> None:
         "created_kst": datetime.now(KST).strftime("%Y-%m-%d %H:%M"),
         "category": vs_json.get("category", ""),
         "issue_cluster": vs_json.get("issueCluster", ""),
+        "is_update": bool(vs_json.get("isUpdate", False)),
         "caption": render_res["caption"],
         "topic_tag": vs_json.get("threadsTopicTag", "시사"),
         "image_urls": public_urls,

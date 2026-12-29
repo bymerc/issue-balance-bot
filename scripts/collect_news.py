@@ -264,5 +264,45 @@ def load_posted_history(history_path: Path, limit: int = 30) -> list[dict[str, A
     return list(data.get("posted", [])[-limit:])
 
 
+def load_recent_archive_drafts(archive_dir: Path, days: int = 5) -> list[dict[str, Any]]:
+    """Load archived draft metadata created within the last N days (including pending/rejected previews)."""
+    if not archive_dir.exists():
+        return []
+    cutoff = datetime.now(KST) - timedelta(days=days)
+    recent: list[tuple[datetime, dict[str, Any]]] = []
+    for path in sorted(archive_dir.glob("*.json")):
+        try:
+            meta = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        created_str = (meta.get("created_kst") or "").strip()
+        created_dt = None
+        for fmt in ("%Y-%m-%d %H:%M", "%Y-%m-%d"):
+            try:
+                created_dt = datetime.strptime(created_str, fmt).replace(tzinfo=KST)
+                break
+            except ValueError:
+                continue
+        if created_dt is None:
+            created_dt = datetime.fromtimestamp(path.stat().st_mtime, tz=KST)
+        if created_dt < cutoff:
+            continue
+        vs = meta.get("vs_json") or {}
+        recent.append(
+            (
+                created_dt,
+                {
+                    "draft_id": meta.get("draft_id", path.stem),
+                    "date": created_dt.strftime("%Y-%m-%d %H:%M"),
+                    "title": vs.get("s1Title", ""),
+                    "category": meta.get("category") or vs.get("category", ""),
+                    "issue_cluster": meta.get("issue_cluster") or vs.get("issueCluster", ""),
+                },
+            )
+        )
+    recent.sort(key=lambda pair: pair[0])
+    return [row for _dt, row in recent]
+
+
 def load_posted_titles(history_path: Path) -> list[str]:
     return [row.get("title", "") for row in load_posted_history(history_path)]
