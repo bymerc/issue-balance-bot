@@ -12,7 +12,7 @@ from pathlib import Path
 
 import requests
 
-from collect_news import collect_articles, load_posted_titles
+from collect_news import collect_articles, load_posted_history
 from render_cards import render_three_slides
 from summarize_2pass import generate_vs_news_json
 from telegram_bot import (
@@ -68,7 +68,13 @@ def _wait_for_pages_urls(urls: list[str], timeout_sec: int = 120) -> None:
         raise TimeoutError(f"GitHub Pages image URLs not reachable after {timeout_sec}s: {pending}")
 
 
-def _record_posted(title: str, post_id: str, draft_id: str = "") -> None:
+def _record_posted(
+    title: str,
+    post_id: str,
+    draft_id: str = "",
+    category: str = "",
+    issue_cluster: str = "",
+) -> None:
     hist_path = ROOT / "data" / "posted_history.json"
     data = json.loads(hist_path.read_text(encoding="utf-8")) if hist_path.exists() else {"posted": []}
     entry = {
@@ -78,6 +84,10 @@ def _record_posted(title: str, post_id: str, draft_id: str = "") -> None:
     }
     if draft_id:
         entry["draft_id"] = draft_id
+    if category:
+        entry["category"] = category
+    if issue_cluster:
+        entry["issue_cluster"] = issue_cluster
     data["posted"].append(entry)
     hist_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -89,13 +99,13 @@ def run() -> None:
     pages_base_url = os.environ["PAGES_BASE_URL"].rstrip("/")
 
     history_path = ROOT / "data" / "posted_history.json"
-    posted_titles = load_posted_titles(history_path)
+    posted_history = load_posted_history(history_path)
 
     articles = collect_articles()
     if not articles:
         raise RuntimeError("No recent news articles collected from RSS feeds.")
 
-    vs_json = generate_vs_news_json(articles, posted_titles, manual_topic=manual_topic)
+    vs_json = generate_vs_news_json(articles, posted_history, manual_topic=manual_topic)
 
     draft_dir = ROOT / "drafts" / "latest"
     for old_png in draft_dir.glob("*.png"):
@@ -124,8 +134,10 @@ def run() -> None:
         "draft_id": draft_id,
         "display_filename": render_res["base_filename"],
         "created_kst": datetime.now(KST).strftime("%Y-%m-%d %H:%M"),
+        "category": vs_json.get("category", ""),
+        "issue_cluster": vs_json.get("issueCluster", ""),
         "caption": render_res["caption"],
-        "topic_tag": vs_json.get("threadsTopicTag", "정치뉴스"),
+        "topic_tag": vs_json.get("threadsTopicTag", "시사"),
         "image_urls": public_urls,
         "vs_json": vs_json,
     }
@@ -171,7 +183,13 @@ def run() -> None:
         topic_tag=meta["topic_tag"],
     )
     post_id = pub_res.get("id", "")
-    _record_posted(vs_json["s1Title"], post_id, draft_id=draft_id)
+    _record_posted(
+        vs_json["s1Title"],
+        post_id,
+        draft_id=draft_id,
+        category=meta.get("category", ""),
+        issue_cluster=meta.get("issue_cluster", ""),
+    )
     _git_push_media(f"published: {draft_id}")
     send_text(f"✅ 스레드 발행 완료!\n제목: {vs_json['s1Title']}\n확인: https://www.threads.com/@issue.balance")
 

@@ -90,6 +90,12 @@ def main() -> None:
         }
         if resolved_id:
             entry["draft_id"] = resolved_id
+        category = meta.get("category") or meta.get("vs_json", {}).get("category", "")
+        issue_cluster = meta.get("issue_cluster") or meta.get("vs_json", {}).get("issueCluster", "")
+        if category:
+            entry["category"] = category
+        if issue_cluster:
+            entry["issue_cluster"] = issue_cluster
         hist["posted"].append(entry)
         hist_path.write_text(json.dumps(hist, ensure_ascii=False, indent=2), encoding="utf-8")
 

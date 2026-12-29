@@ -27,11 +27,18 @@ def main() -> None:
 
         hist_path = ROOT / "data" / "posted_history.json"
         hist = json.loads(hist_path.read_text(encoding="utf-8")) if hist_path.exists() else {"posted": []}
-        hist["posted"].append({
+        entry = {
             "date": datetime.now(KST).strftime("%Y-%m-%d %H:%M"),
             "title": meta["vs_json"]["s1Title"],
             "threads_post_id": pub_res.get("id", ""),
-        })
+        }
+        if meta.get("draft_id"):
+            entry["draft_id"] = meta["draft_id"]
+        if meta.get("category"):
+            entry["category"] = meta["category"]
+        if meta.get("issue_cluster"):
+            entry["issue_cluster"] = meta["issue_cluster"]
+        hist["posted"].append(entry)
         hist_path.write_text(json.dumps(hist, ensure_ascii=False, indent=2), encoding="utf-8")
         send_text(
             f"✅ 보관된 초안 스레드 발행 완료!\n"
