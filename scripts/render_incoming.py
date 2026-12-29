@@ -1,0 +1,152 @@
+"""Render incoming Antigravity-authored JSONs in drafts/incoming/ -> GitHub Pages -> KV Queue -> Telegram Opt-out preview."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+import requests
+
+from render_cards import render_three_slides
+from telegram_bot import send_error_alert, send_queued_preview
+
+KST = timezone(timedelta(hours=9))
+ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_WORKER_URL = "https://issue-balance-telegram-webhook.bymerc-issue-balance.workers.dev"
+
+
+def _enqueue_worker(meta: dict[str, Any], queue_type: str) -> dict[str, Any]:
+    base_url = (os.getenv("WEBHOOK_BASE_URL") or DEFAULT_WORKER_URL).rstrip("/")
+    secret = os.environ["TELEGRAM_WEBHOOK_SECRET"]
+    r = requests.post(
+        f"{base_url}/queue/enqueue",
+        headers={"X-Admin-Secret": secret, "Content-Type": "application/json"},
+        json={
+            "draft_id": meta["draft_id"],
+            "title": meta["vs_json"]["s1Title"],
+            "category": meta.get("category", ""),
+            "issue_cluster": meta.get("issue_cluster", ""),
+            "created_kst": meta.get("created_kst", ""),
+            "queue_type": queue_type,
+        },
+        timeout=20,
+    )
+    r.raise_for_status()
+    return r.json()
+
+
+def _git_commit_and_push(msg: str) -> None:
+    subprocess.run(["git", "config", "user.name", "issue-balance-bot"], cwd=ROOT, check=True)
+    subprocess.run(["git", "config", "user.email", "bot@issue-balance.local"], cwd=ROOT, check=True)
+    subprocess.run(
+        ["git", "add", "-A", "docs/media", "drafts/latest", "drafts/archive", "drafts/incoming"],
+        cwd=ROOT,
+        check=True,
+    )
+    diff = subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=ROOT)
+    if diff.returncode != 0:
+        subprocess.run(["git", "commit", "-m", msg], cwd=ROOT, check=True)
+        subprocess.run(["git", "pull", "--rebase", "--autostash"], cwd=ROOT, check=False)
+        subprocess.run(["git", "push"], cwd=ROOT, check=True)
+
+
+def run() -> None:
+    inc_dir = ROOT / "drafts" / "incoming"
+    files = sorted(inc_dir.glob("*.json")) if inc_dir.exists() else []
+    if not files:
+        print("No incoming JSON drafts to render.")
+        return
+
+    pages_base_url = os.environ["PAGES_BASE_URL"].rstrip("/")
+    theme = os.getenv("CARD_THEME", "light")
+    draft_dir = ROOT / "drafts" / "latest"
+    archive_dir = ROOT / "drafts" / "archive"
+    archive_dir.mkdir(parents=True, exist_ok=True)
+
+    processed_ids: list[str] = []
+    pending_notifications: list[tuple[list[Path], dict[str, Any], str, int]] = []
+
+    for inc_path in files:
+        vs_json = json.loads(inc_path.read_text(encoding="utf-8"))
+        queue_type = "global" if vs_json.get("queueType") == "global" else "general"
+        draft_id = vs_json.get("draftId") or inc_path.stem
+        if not draft_id:
+            now_str = datetime.now(KST).strftime("%Y%m%d_%H%M")
+            h = hashlib.sha1(vs_json.get("s1Title", "issue").encode("utf-8")).hexdigest()[:6]
+            draft_id = f"vsnews_{now_str}_{h}"
+
+        for old_png in draft_dir.glob("*.png"):
+            old_png.unlink()
+
+        render_res = render_three_slides(
+            payload=vs_json,
+            renderer_html=ROOT / "renderer" / "card_renderer.html",
+            output_dir=draft_dir,
+            theme=theme,
+            ratio="4:5",
+        )
+
+        media_dir = ROOT / "docs" / "media" / draft_id
+        media_dir.mkdir(parents=True, exist_ok=True)
+        public_urls: list[str] = []
+        saved_pngs: list[Path] = []
+        for idx, png in enumerate(render_res["png_paths"], start=1):
+            safe_name = f"slide_{idx:02d}.png"
+            dest = media_dir / safe_name
+            shutil.copy2(png, dest)
+            saved_pngs.append(dest)
+            public_urls.append(f"{pages_base_url}/media/{draft_id}/{safe_name}")
+
+        meta = {
+            "draft_id": draft_id,
+            "display_filename": render_res["base_filename"],
+            "created_kst": datetime.now(KST).strftime("%Y-%m-%d %H:%M"),
+            "category": vs_json.get("category", ""),
+            "issue_cluster": vs_json.get("issueCluster", ""),
+            "queue_type": queue_type,
+            "is_update": bool(vs_json.get("isUpdate", False)),
+            "caption": render_res["caption"],
+            "topic_tag": vs_json.get("threadsTopicTag", "시사"),
+            "image_urls": public_urls,
+            "vs_json": vs_json,
+        }
+        meta_str = json.dumps(meta, ensure_ascii=False, indent=2)
+        (draft_dir / "meta.json").write_text(meta_str, encoding="utf-8")
+        (archive_dir / f"{draft_id}.json").write_text(meta_str, encoding="utf-8")
+        inc_path.unlink()
+        processed_ids.append(draft_id)
+        pending_notifications.append((saved_pngs, meta, queue_type, 0))
+
+    # Commit & push rendered PNGs + archives before enqueuing so GitHub Pages starts building immediately
+    _git_commit_and_push(f"render: {', '.join(processed_ids)}")
+
+    # Enqueue into Cloudflare KV and send Opt-out Telegram previews
+    for saved_pngs, meta, queue_type, _ in pending_notifications:
+        q_res = _enqueue_worker(meta, queue_type)
+        q_cnt = q_res.get("global_count", 1) if queue_type == "global" else q_res.get("general_count", 1)
+        send_queued_preview(
+            png_paths=saved_pngs,
+            caption=meta["caption"],
+            topic_tag=meta["topic_tag"],
+            draft_id=meta["draft_id"],
+            queue_type=queue_type,
+            queue_count=q_cnt,
+        )
+        print(f"Enqueued & notified: {meta['draft_id']} ({queue_type}, count={q_cnt})")
+
+
+def main() -> None:
+    try:
+        run()
+    except Exception as exc:
+        send_error_alert("render_incoming", exc)
+        raise
+
+
+if __name__ == "__main__":
+    main()

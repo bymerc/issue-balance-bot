@@ -4,3 +4,10 @@ compatibility_date = "2026-01-01"
 
 [vars]
 GH_REPO = "bymerc/issue-balance-bot"
+
+[[kv_namespaces]]
+binding = "QUEUE_KV"
+id = "3546ea69a0bd43b29928d460df682976"
+
+[triggers]
+crons = ["0,30 * * * *"]

@@ -1,0 +1,43 @@
+name: Render & Enqueue Incoming Drafts
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'drafts/incoming/*.json'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: render-incoming
+  cancel-in-progress: false
+
+jobs:
+  render-and-enqueue:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Korean fonts & Playwright
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fonts-noto-cjk
+          pip install requests playwright
+          playwright install chromium
+
+      - name: Render PNGs, Enqueue to Cloudflare KV, and Send Telegram Preview
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          ALLOWED_USER_ID: ${{ secrets.ALLOWED_USER_ID }}
+          TELEGRAM_WEBHOOK_SECRET: ${{ secrets.TELEGRAM_WEBHOOK_SECRET }}
+          PAGES_BASE_URL: ${{ vars.PAGES_BASE_URL }}
+          WEBHOOK_BASE_URL: ${{ vars.WEBHOOK_BASE_URL }}
+        run: python scripts/render_incoming.py

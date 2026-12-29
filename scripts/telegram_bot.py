@@ -210,6 +210,53 @@ def send_preview_only(
     return send_text(prompt_text, reply_markup=keyboard)
 
 
+def send_queued_preview(
+    png_paths: list[Path],
+    caption: str,
+    topic_tag: str,
+    draft_id: str,
+    queue_type: str = "general",
+    queue_count: int = 1,
+) -> dict[str, Any]:
+    """Send Opt-out monitoring preview for a draft already enqueued for scheduled auto-publish."""
+    chat_id = os.environ["TELEGRAM_CHAT_ID"]
+    cb_token = _safe_callback_token(draft_id)
+    q_label = "새벽 글로벌 큐 (01:00·04:30)" if queue_type == "global" else "일과 일반 큐 (08:00~21:00)"
+
+    media = []
+    files = {}
+    for idx, path in enumerate(png_paths):
+        attach_key = f"slide{idx}"
+        item: dict[str, Any] = {"type": "photo", "media": f"attach://{attach_key}"}
+        if idx == 0:
+            item["caption"] = f"[예약 큐 등록 완료 · {q_label}] #{topic_tag}"
+        media.append(item)
+        files[attach_key] = (path.name, path.read_bytes(), "image/png")
+
+    r = requests.post(
+        _api("sendMediaGroup"),
+        data={"chat_id": chat_id, "media": json.dumps(media, ensure_ascii=False)},
+        files=files,
+        timeout=60,
+    )
+    r.raise_for_status()
+
+    prompt_text = (
+        f"🗂 자동발행 예약 큐 등록 완료 (#{topic_tag})\n"
+        f"• 대상 큐: {q_label} (현재 대기 {queue_count}건)\n"
+        f"• 초안 ID: {draft_id}\n\n"
+        f"{caption}\n\n"
+        f"👉 별도 조작 없으면 다음 슬롯에 자동 발행됩니다. (취소하려면 아래 '큐에서 빼기' 클릭)"
+    )
+    keyboard = {
+        "inline_keyboard": [[
+            {"text": "🗑 큐에서 빼기", "callback_data": f"cancel:{cb_token}"},
+            {"text": "⚡ 지금 즉시 발행", "callback_data": f"approve:{cb_token}"},
+        ]]
+    }
+    return send_text(prompt_text, reply_markup=keyboard)
+
+
 def send_preview_and_wait_approval(
     png_paths: list[Path],
     caption: str,

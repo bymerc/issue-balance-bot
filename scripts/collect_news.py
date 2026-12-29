@@ -4,13 +4,17 @@ from __future__ import annotations
 import json
 import re
 import urllib.parse
+import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any
 
-import feedparser
+try:
+    import feedparser
+except ImportError:  # Allow local execution without pip-installing feedparser
+    feedparser = None  # type: ignore[assignment]
 import requests
 
 KST = timezone(timedelta(hours=9))
@@ -53,6 +57,20 @@ RSS_FEEDS: list[tuple[str, str, str, str]] = [
     ("조선일보-전체", "보수", "IT·생활·국제", "https://www.chosun.com/arc/outboundfeeds/rss/?outputType=xml"),
 ]
 
+# Dedicated global / US-Europe / Big-Tech / international economy feeds for overnight slots
+GLOBAL_RSS_FEEDS: list[tuple[str, str, str, str]] = [
+    ("구글뉴스-국제", "종합", "IT·생활·국제", "https://news.google.com/rss/headlines/section/topic/WORLD?hl=ko&gl=KR&ceid=KR:ko"),
+    ("구글뉴스-기술", "종합", "IT·생활·국제", "https://news.google.com/rss/headlines/section/topic/TECHNOLOGY?hl=ko&gl=KR&ceid=KR:ko"),
+    ("연합뉴스-국제", "통신/방송", "IT·생활·국제", "https://www.yna.co.kr/rss/international.xml"),
+    ("연합뉴스-IT", "통신/방송", "IT·생활·국제", "https://www.yna.co.kr/rss/industry.xml"),
+    ("한국경제-IT", "경제/IT", "IT·생활·국제", "https://www.hankyung.com/feed/it"),
+    ("한겨레-국제", "진보", "IT·생활·국제", "https://www.hani.co.kr/rss/international/"),
+    ("동아일보-국제", "보수", "IT·생활·국제", "https://rss.donga.com/international.xml"),
+    ("조선일보-국제", "보수", "IT·생활·국제", "https://www.chosun.com/arc/outboundfeeds/rss/category/international/?outputType=xml"),
+    ("구글검색-미국빅테크", "글로벌검색", "IT·생활·국제", "https://news.google.com/rss/search?q=" + urllib.parse.quote("미국 OR 트럼프 OR AI OR 빅테크 논란 when:2d") + "&hl=ko&gl=KR&ceid=KR:ko"),
+    ("구글검색-글로벌경제", "글로벌검색", "IT·생활·국제", "https://news.google.com/rss/search?q=" + urllib.parse.quote("미국 연준 OR 관세 OR 유럽 OR 중국 경제 찬반 when:2d") + "&hl=ko&gl=KR&ceid=KR:ko"),
+]
+
 NOISE_TITLE_RE = re.compile(
     r"(\[(사진|포토|부고|인사|만평|그림마당|알림|동정|게시판|영상|카드뉴스)\]|"
     r"오늘의\s*운세|다시보기|클로징|\[날씨\]|날씨\s*예보)",
@@ -80,6 +98,44 @@ def _extract_outlet(source_name: str, title: str) -> str:
     return source_name.split("-", 1)[0].strip()
 
 
+def _parse_rss_entries(xml_bytes: bytes) -> list[dict[str, str]]:
+    if feedparser is not None:
+        feed = feedparser.parse(xml_bytes)
+        return [
+            {
+                "title": e.get("title", ""),
+                "summary": e.get("summary", ""),
+                "link": e.get("link", ""),
+                "published": e.get("published") or e.get("updated") or "",
+            }
+            for e in feed.entries
+        ]
+    # Pure-stdlib XML fallback (RSS 2.0 & Atom)
+    entries: list[dict[str, str]] = []
+    try:
+        root = ET.fromstring(xml_bytes)
+    except Exception:
+        return entries
+    for item in root.findall(".//item"):
+        entries.append({
+            "title": item.findtext("title") or "",
+            "summary": item.findtext("description") or "",
+            "link": item.findtext("link") or "",
+            "published": item.findtext("pubDate") or "",
+        })
+    if not entries:
+        ns = {"atom": "http://www.w3.org/2005/Atom"}
+        for entry in root.findall(".//atom:entry", ns):
+            link_el = entry.find("atom:link", ns)
+            entries.append({
+                "title": entry.findtext("atom:title", default="", namespaces=ns),
+                "summary": entry.findtext("atom:summary", default="", namespaces=ns),
+                "link": link_el.attrib.get("href", "") if link_el is not None else "",
+                "published": entry.findtext("atom:updated", default="", namespaces=ns),
+            })
+    return entries
+
+
 def _fetch_single_feed(
     source_name: str,
     outlet_group: str,
@@ -92,17 +148,17 @@ def _fetch_single_feed(
         resp = requests.get(url, headers=HEADERS, timeout=8)
         if not resp.ok:
             return []
-        feed = feedparser.parse(resp.content)
+        raw_entries = _parse_rss_entries(resp.content)
     except Exception:
         return []
 
     rows: list[dict[str, Any]] = []
-    for entry in feed.entries[: max_per_feed * 2]:
+    for entry in raw_entries[: max_per_feed * 2]:
         title = _clean_html(entry.get("title", ""))
         if not title or NOISE_TITLE_RE.search(title):
             continue
 
-        pub_str = entry.get("published") or entry.get("updated") or ""
+        pub_str = entry.get("published") or ""
         pub_dt = None
         if pub_str:
             try:
@@ -114,7 +170,7 @@ def _fetch_single_feed(
 
         summary = _clean_html(entry.get("summary", ""))
         # Google News RSS summary just repeats titles/links; avoid redundant noise
-        if source_name.startswith("구글뉴스") or source_name == "구글검색":
+        if source_name.startswith("구글뉴스") or source_name.startswith("구글검색"):
             summary = ""
 
         rows.append({
@@ -147,15 +203,17 @@ def collect_articles(
     max_per_feed: int = 8,
     lookback_hours: int = 30,
     max_total: int = 80,
+    topic_mode: str = "general",
 ) -> list[dict[str, Any]]:
-    """Collect balanced articles via 2-level round-robin (outlets within category, then across 4 categories)."""
+    """Collect balanced articles via 2-level round-robin ('general' 4 categories or 'global' international/tech)."""
+    feeds = GLOBAL_RSS_FEEDS if topic_mode == "global" else RSS_FEEDS
     cutoff = datetime.now(KST) - timedelta(hours=lookback_hours)
     per_feed_results: dict[tuple[str, str], list[dict[str, Any]]] = {}
 
     with ThreadPoolExecutor(max_workers=8) as pool:
         futures = {
             pool.submit(_fetch_single_feed, name, group, cat, url, max_per_feed, cutoff): (cat, name)
-            for name, group, cat, url in RSS_FEEDS
+            for name, group, cat, url in feeds
         }
         for fut in as_completed(futures):
             key = futures[fut]
@@ -164,13 +222,28 @@ def collect_articles(
             except Exception:
                 per_feed_results[key] = []
 
+    if topic_mode == "global":
+        feed_lists = [per_feed_results.get((cat, name), []) for name, _g, cat, _u in feeds]
+        interleaved = _round_robin(feed_lists)
+        seen_norm: set[str] = set()
+        result: list[dict[str, Any]] = []
+        for item in interleaved:
+            norm = _normalize_title(item["title"])
+            if not norm or norm in seen_norm:
+                continue
+            seen_norm.add(norm)
+            result.append(item)
+            if len(result) >= max_total:
+                break
+        return result
+
     # Level 1: within each category, interleave feeds in original balanced order
     category_buckets: list[list[dict[str, Any]]] = []
-    seen_norm: set[str] = set()
+    seen_norm = set()
     for cat in CATEGORIES:
         feed_lists = [
             per_feed_results.get((cat, name), [])
-            for name, _group, c, _url in RSS_FEEDS
+            for name, _group, c, _url in feeds
             if c == cat
         ]
         interleaved = _round_robin(feed_lists)

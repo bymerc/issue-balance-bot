@@ -1,13 +1,8 @@
 name: Daily VS News (Preview & Approve)
 
 on:
-  schedule:
-    # 평일 오전 07:40 KST (UTC 22:40 전일)
-    - cron: '40 22 * * 0-4'
-    # 평일 오후 18:10 KST (UTC 09:10)
-    - cron: '10 9 * * 1-5'
-    # 주말 오전 10:00 KST (UTC 01:00)
-    - cron: '0 1 * * 6,0'
+  # 정기 자동 생산은 로컬 Antigravity Ultra 자동화 + Cloudflare Worker 하루 8건 스케줄러가 담당합니다.
+  # 아래 workflow_dispatch는 수동 실행 및 텔레그램 '/주제 <키워드>' 리모컨용으로 유지됩니다.
   workflow_dispatch:
     inputs:
       manual_topic:

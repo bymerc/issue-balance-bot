@@ -95,6 +95,20 @@
     - 1장(큰 방향/프레임) · 2장(구체 수치·근거 2축) · 3장(제3주체·새 변수·일정) 역할 분리.
     - 코드 레벨 수치·핵심어 겹침 스캔(`detect_internal_duplications`) 후 Pass 2에 경고 주입, 잔여 중복 시 1회 자동 보정 패스 실행.
 
+### 결정 ⑤ Antigravity Ultra 상위 모델 + Cloudflare KV/Cron 하루 8건 Opt-out 완전자동화
+- **논의 배경**: 초기 채널 성장·안정화 기간에 하루 8건(일과 6 + 새벽 글로벌 2)을 꾸준히 자동 발행하되, 무료 Gemini API 한도/503 이슈를 피하고 이미 구독 중인 Ultra 요금제의 상위 모델(`--model=pro`)을 쿼터 낭비 없이 활용하고자 함.
+- **적용 아키텍처**:
+  1. **초안 생산기 (로컬 맥 Antigravity `/automation` + `scripts/agent_pipeline.py`)**:
+     - 매 1시간마다 **쿼터 0 소비 Python Pre-gate**가 Cloudflare KV 큐 잔량을 조회.
+     - **배치 충전 임계치**: `일과 일반 큐 <= 1` 또는 `새벽 글로벌 큐 == 0`일 때만 상위 모델(`--model=pro`)을 깨워 **한 대화에서 빈 슬롯(일반 3건 · 글로벌 2건 상한)을 일괄 생성** (하루 2~3회만 호출해 Ultra 5시간·주간 쿼터 절감 60~70%).
+     - 초경량 1줄 헤드라인 번들(최대 52건) + 2단계 교차검색(최대 12건) + 로컬 Python 외부/내부 중복 게이트 통과 후 `drafts/incoming/<draft_id>.json`만 GitHub에 푸시 (로컬 Playwright/한글폰트 설치 0개).
+  2. **렌더링 & 큐 적재 (`render_incoming.yml` + `scripts/render_incoming.py`)**:
+     - `drafts/incoming/*.json` 푸시 자동 감지 → GitHub Actions에서 4:5 PNG 3장 렌더링 → GitHub Pages 반영 → Cloudflare KV 대기 큐 등록 → 텔레그램 Opt-out 미리보기 전송(`[🗑 큐에서 빼기]` / `[⚡ 지금 즉시 발행]`).
+  3. **정시 자동 발행 & 리모컨 (`cloudflare_worker/src/index.js`, KV `QUEUE_KV`, Cron `0,30 * * * *`)**:
+     - 일과 6슬롯(일반): `08:00 · 10:30 · 13:00 · 15:30 · 18:30 · 21:00 KST`
+     - 새벽 2슬롯(글로벌): `01:00 · 04:30 KST`
+     - 텔레그램 리모컨 명령어: `/큐`, `/일시정지`, `/재개`, `/주제 <키워드>`, `/도움` (본인 `ALLOWED_USER_ID` 전용)
+
 ---
 
 ## 4. `manual_topic` 수동 주제 지정 사용법
