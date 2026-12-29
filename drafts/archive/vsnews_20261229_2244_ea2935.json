@@ -1,0 +1,48 @@
+{
+  "draft_id": "vsnews_20261229_2244_ea2935",
+  "display_filename": "VSNEWS_20261229_1344_소득세_과세표준_개편_추진",
+  "created_kst": "2026-12-29 22:44",
+  "category": "경제·부동산",
+  "issue_cluster": "소득세 과세표준 구간 조정",
+  "caption": "[VS 뉴스] 소득세 과세표준 개편 추진\n\n옆으로 넘겨 양쪽 핵심 주장을 한눈에 비교해 보세요.\n여러분은 어느 쪽 논리에 더 공감하시나요?",
+  "topic_tag": "경제",
+  "image_urls": [
+    "https://bymerc.github.io/issue-balance-bot/media/vsnews_20261229_2244_ea2935/slide_01.png",
+    "https://bymerc.github.io/issue-balance-bot/media/vsnews_20261229_2244_ea2935/slide_02.png",
+    "https://bymerc.github.io/issue-balance-bot/media/vsnews_20261229_2244_ea2935/slide_03.png"
+  ],
+  "vs_json": {
+    "s1Badge": "VS 뉴스 · 한눈에 보기",
+    "s1Title": "소득세 과세표준 개편 추진",
+    "s1Fact": "정부가 물가 상승에 따른 직장인 세 부담을 완화하기 위해 소득세 과세표준 하위 구간 조정을 추진하는 가운데, 감세 규모와 실효성을 두고 평가가 엇갈리고 있습니다.",
+    "s1LeftLabel": "정부·추진 측",
+    "s1LeftQuote": "“물가 상승 반영해 스텔스 증세 차단한다”",
+    "s1LeftSub": "하위 과세표준 구간 상향 조정\n식대 비과세 한도 상향 추진",
+    "s1RightLabel": "일각·신중 측",
+    "s1RightQuote": "“실질 혜택 적고 중산층 구간은 그대로다”",
+    "s1RightSub": "연봉 5천만원 기준 연 19만원 감세\n고소득·중산층 세율 구간은 제자리",
+    "s2Topic1": "01. 제도 도입 취지와 실효성",
+    "s2T1LeftTag": "정부 측",
+    "s2T1LeftText": "물가 연동을 통해 직장인 유리지갑의 실질 세 부담을 낮추겠다는 취지입니다.",
+    "s2T1RightTag": "비판 측",
+    "s2T1RightText": "실제 체감되는 감세 규모가 연 19만 원 수준으로 제한적이라는 지적입니다.",
+    "s2Topic2": "02. 구간 조정 범위와 형평성",
+    "s2T2LeftTag": "정부 측",
+    "s2T2LeftText": "재정 여력을 고려해 우선 하위 2개 구간을 손질해 부담을 덜어주기로 했습니다.",
+    "s2T2RightTag": "지적 측",
+    "s2T2RightText": "중산층 이상 구간의 세율 기준은 오랫동안 제자리에 머물러 한계가 있습니다.",
+    "s3ThirdLabel": "전문가 및 언론 보도",
+    "s3ThirdPoints": "경제계: 물가연동제 도입 방향성에는 공감하나 세수 감소 추이를 지켜봐야 함\n세정가: 하위 구간 중심 조정으로 중산층과 고소득층의 체감 효과는 제한적임",
+    "s3Dissent": "감세 폭과 대상을 두고 추가 보완 필요성이 제기되고 있음",
+    "s3Schedule": "향후 세법 개정안 논의 및 국회 심사 과정 주목",
+    "footer": "판단은 독자의 몫",
+    "threadsTopicTag": "경제",
+    "sourceUrls": [
+      "https://www.mk.co.kr/news/economy/12245420",
+      "https://news.sbs.co.kr/news/endPage.do?news_id=N1008915176&plink=RSSLINK&cooper=RSSREADER",
+      "https://www.donga.com/news/Politics/article/all/20261229/135285348/2"
+    ],
+    "category": "경제·부동산",
+    "issueCluster": "소득세 과세표준 구간 조정"
+  }
+}
