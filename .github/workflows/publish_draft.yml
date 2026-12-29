@@ -1,0 +1,45 @@
+name: Publish Approved VS News Draft
+
+on:
+  repository_dispatch:
+    types: [approve_draft]
+  workflow_dispatch:
+    inputs:
+      draft_id:
+        description: '발행할 draft_id (비워두면 최신 초안 발행)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish-draft-${{ github.event.client_payload.draft_id || github.event.inputs.draft_id || 'latest' }}
+  cancel-in-progress: false
+
+jobs:
+  publish-draft:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install requests
+      - name: Publish Draft to Threads
+        env:
+          DRAFT_ID: ${{ github.event.client_payload.draft_id || github.event.inputs.draft_id || '' }}
+          THREADS_ACCESS_TOKEN: ${{ secrets.THREADS_ACCESS_TOKEN }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          ALLOWED_USER_ID: ${{ secrets.ALLOWED_USER_ID }}
+        run: python scripts/publish_draft.py
+      - name: Save History
+        run: |
+          git config user.name "issue-balance-bot"
+          git config user.email "bot@issue-balance.local"
+          git add data/posted_history.json
+          git diff --cached --quiet || (git commit -m "published: ${DRAFT_ID:-latest}" && git pull --rebase --autostash && git push)
+        env:
+          DRAFT_ID: ${{ github.event.client_payload.draft_id || github.event.inputs.draft_id || '' }}

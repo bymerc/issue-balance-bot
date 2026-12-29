@@ -15,7 +15,12 @@ import requests
 from collect_news import collect_articles, load_posted_titles
 from render_cards import render_three_slides
 from summarize_2pass import generate_vs_news_json
-from telegram_bot import send_error_alert, send_preview_and_wait_approval, send_text
+from telegram_bot import (
+    send_error_alert,
+    send_preview_and_wait_approval,
+    send_preview_only,
+    send_text,
+)
 from threads_api import publish_carousel
 
 KST = timezone(timedelta(hours=9))
@@ -31,7 +36,11 @@ def _build_ascii_draft_id(title: str) -> str:
 def _git_push_media(commit_msg: str) -> None:
     subprocess.run(["git", "config", "user.name", "issue-balance-bot"], cwd=ROOT, check=True)
     subprocess.run(["git", "config", "user.email", "bot@issue-balance.local"], cwd=ROOT, check=True)
-    subprocess.run(["git", "add", "docs/media", "drafts/latest", "data/posted_history.json"], cwd=ROOT, check=True)
+    subprocess.run(
+        ["git", "add", "docs/media", "drafts/latest", "drafts/archive", "data/posted_history.json"],
+        cwd=ROOT,
+        check=True,
+    )
     diff = subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=ROOT)
     if diff.returncode != 0:
         subprocess.run(["git", "commit", "-m", commit_msg], cwd=ROOT, check=True)
@@ -59,14 +68,17 @@ def _wait_for_pages_urls(urls: list[str], timeout_sec: int = 120) -> None:
         raise TimeoutError(f"GitHub Pages image URLs not reachable after {timeout_sec}s: {pending}")
 
 
-def _record_posted(title: str, post_id: str) -> None:
+def _record_posted(title: str, post_id: str, draft_id: str = "") -> None:
     hist_path = ROOT / "data" / "posted_history.json"
     data = json.loads(hist_path.read_text(encoding="utf-8")) if hist_path.exists() else {"posted": []}
-    data["posted"].append({
+    entry = {
         "date": datetime.now(KST).strftime("%Y-%m-%d %H:%M"),
         "title": title,
         "threads_post_id": post_id,
-    })
+    }
+    if draft_id:
+        entry["draft_id"] = draft_id
+    data["posted"].append(entry)
     hist_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
@@ -117,13 +129,19 @@ def run() -> None:
         "image_urls": public_urls,
         "vs_json": vs_json,
     }
-    (draft_dir / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    meta_json = json.dumps(meta, ensure_ascii=False, indent=2)
+    (draft_dir / "meta.json").write_text(meta_json, encoding="utf-8")
+    archive_dir = ROOT / "drafts" / "archive"
+    archive_dir.mkdir(parents=True, exist_ok=True)
+    (archive_dir / f"{draft_id}.json").write_text(meta_json, encoding="utf-8")
 
     _git_push_media(f"draft: {draft_id}")
 
+    approval_mode = os.getenv("APPROVAL_MODE", "webhook").strip().lower()
+
     if auto_publish:
         decision = "approved"
-    else:
+    elif approval_mode == "polling":
         decision = send_preview_and_wait_approval(
             png_paths=render_res["png_paths"],
             caption=meta["caption"],
@@ -131,6 +149,14 @@ def run() -> None:
             draft_id=draft_id,
             wait_minutes=int(os.getenv("APPROVAL_WAIT_MINUTES", "60")),
         )
+    else:
+        send_preview_only(
+            png_paths=render_res["png_paths"],
+            caption=meta["caption"],
+            topic_tag=meta["topic_tag"],
+            draft_id=draft_id,
+        )
+        return
 
     if decision != "approved":
         if decision == "rejected":
@@ -145,7 +171,7 @@ def run() -> None:
         topic_tag=meta["topic_tag"],
     )
     post_id = pub_res.get("id", "")
-    _record_posted(vs_json["s1Title"], post_id)
+    _record_posted(vs_json["s1Title"], post_id, draft_id=draft_id)
     _git_push_media(f"published: {draft_id}")
     send_text(f"✅ 스레드 발행 완료!\n제목: {vs_json['s1Title']}\n확인: https://www.threads.com/@issue.balance")
 

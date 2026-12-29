@@ -168,6 +168,48 @@ def _clear_buttons(chat_id: str, message_id: int | None) -> None:
         pass
 
 
+def send_preview_only(
+    png_paths: list[Path],
+    caption: str,
+    topic_tag: str,
+    draft_id: str,
+) -> dict[str, Any]:
+    """Send 3-slide preview and inline approve/reject buttons without blocking (for webhook mode)."""
+    chat_id = os.environ["TELEGRAM_CHAT_ID"]
+    cb_token = _safe_callback_token(draft_id)
+
+    media = []
+    files = {}
+    for idx, path in enumerate(png_paths):
+        attach_key = f"slide{idx}"
+        item: dict[str, Any] = {"type": "photo", "media": f"attach://{attach_key}"}
+        if idx == 0:
+            item["caption"] = f"[VS 뉴스 초안 미리보기] 태그: #{topic_tag}"
+        media.append(item)
+        files[attach_key] = (path.name, path.read_bytes(), "image/png")
+
+    r = requests.post(
+        _api("sendMediaGroup"),
+        data={"chat_id": chat_id, "media": json.dumps(media, ensure_ascii=False)},
+        files=files,
+        timeout=60,
+    )
+    r.raise_for_status()
+
+    prompt_text = (
+        f"📌 스레드 본문 미리보기 (주제 태그: #{topic_tag})\n\n"
+        f"{caption}\n\n"
+        f"⏱ 시간 제한 없이 원하실 때 아래 버튼을 눌러 주세요."
+    )
+    keyboard = {
+        "inline_keyboard": [[
+            {"text": "✅ 지금 스레드 발행", "callback_data": f"approve:{cb_token}"},
+            {"text": "❌ 이번 초안 패스", "callback_data": f"reject:{cb_token}"},
+        ]]
+    }
+    return send_text(prompt_text, reply_markup=keyboard)
+
+
 def send_preview_and_wait_approval(
     png_paths: list[Path],
     caption: str,

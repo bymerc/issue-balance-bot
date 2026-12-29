@@ -1,0 +1,6 @@
+name = "issue-balance-telegram-webhook"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+
+[vars]
+GH_REPO = "bymerc/issue-balance-bot"
