@@ -2,7 +2,7 @@ const CALLBACK_RE = /^(approve|reject|cancel):([A-Za-z0-9_-]{1,50})$/;
 const STATE_KEY = "queue_state_v1";
 
 // Daily 8 publish slots (KST): 6 daytime general + 2 overnight global
-const GENERAL_SLOTS = ["08:00", "10:30", "13:00", "15:30", "18:30", "21:00"];
+const GENERAL_SLOTS = ["08:00", "10:00", "12:30", "15:00", "18:00", "21:00"];
 const GLOBAL_SLOTS = ["01:00", "04:30"];
 const ALL_SLOTS = [
   ...GLOBAL_SLOTS.map((t) => ({ time: t, queue: "global" })),
@@ -47,7 +47,14 @@ function getKstInfo(nowMs = Date.now()) {
   };
 }
 
-function findNextSlot(hhmm) {
+function findNextSlot(hhmm, startAfterMs = 0, nowMs = Date.now()) {
+  if (startAfterMs && nowMs < startAfterMs - 5 * 60 * 1000) {
+    const startKst = getKstInfo(startAfterMs);
+    const matched = ALL_SLOTS.find((s) => s.time >= startKst.hhmm);
+    const label = matched ? (matched.queue === "global" ? "글로벌" : "일반") : "일반";
+    const slotTime = matched ? matched.time : startKst.hhmm;
+    return `${startKst.dateTimeStr.slice(0, 10)} ${slotTime} KST (${label} · 시작 예약)`;
+  }
   for (const s of ALL_SLOTS) {
     if (s.time > hhmm) return `${s.time} KST (${s.queue === "global" ? "글로벌" : "일반"})`;
   }
@@ -79,14 +86,15 @@ function extractSenderId(update) {
 
 async function loadState(env) {
   if (!env.QUEUE_KV) {
-    return { paused: false, general: [], global: [], dispatched: [], manual_requests: [] };
+    return { paused: false, start_after_ms: 0, general: [], global: [], dispatched: [], manual_requests: [] };
   }
   const raw = await env.QUEUE_KV.get(STATE_KEY, "json");
   if (!raw || typeof raw !== "object") {
-    return { paused: false, general: [], global: [], dispatched: [], manual_requests: [] };
+    return { paused: false, start_after_ms: 0, general: [], global: [], dispatched: [], manual_requests: [] };
   }
   return {
     paused: Boolean(raw.paused),
+    start_after_ms: Number(raw.start_after_ms || 0),
     general: Array.isArray(raw.general) ? raw.general : [],
     global: Array.isArray(raw.global) ? raw.global : [],
     dispatched: Array.isArray(raw.dispatched) ? raw.dispatched : [],
@@ -98,6 +106,7 @@ async function saveState(env, state) {
   if (!env.QUEUE_KV) return;
   const trimmed = {
     paused: Boolean(state.paused),
+    start_after_ms: Number(state.start_after_ms || 0),
     general: state.general.slice(-20),
     global: state.global.slice(-20),
     dispatched: state.dispatched.slice(-50),
@@ -173,7 +182,7 @@ async function triggerGithubManualTopic(env, topic) {
   });
 }
 
-function formatQueueMessage(state, hhmm) {
+function formatQueueMessage(state, hhmm, nowMs = Date.now()) {
   const statusLine = state.paused ? "⏸ 상태: 일시정지 (자동 발행 멈춤)" : "▶️ 상태: 자동 발행 활성 (하루 8건)";
   const genLines = state.general.length
     ? state.general.map((x, i) => `  ${i + 1}. [${x.category || "일반"}] ${x.title || x.draft_id}`).join("\n")
@@ -189,7 +198,7 @@ function formatQueueMessage(state, hhmm) {
   return (
     `📋 이슈밸 예약 큐 현황\n` +
     `${statusLine}\n` +
-    `⏰ 다음 슬롯: ${findNextSlot(hhmm)}\n\n` +
+    `⏰ 다음 슬롯: ${findNextSlot(hhmm, state.start_after_ms, nowMs)}\n\n` +
     `📌 일과 일반 큐 (${state.general.length}/3)\n${genLines}\n\n` +
     `🌍 새벽 글로벌 큐 (${state.global.length}/2)\n${globLines}` +
     `${manualSection}\n\n` +
@@ -213,7 +222,7 @@ async function handleTextCommand(env, msg, allowedId, nowMs) {
     state.global = pruneStale(state.global, nowMs);
     await tgApi(env, "sendMessage", {
       chat_id: chatId,
-      text: formatQueueMessage(state, kst.hhmm),
+      text: formatQueueMessage(state, kst.hhmm, nowMs),
     });
     return;
   }
@@ -235,7 +244,7 @@ async function handleTextCommand(env, msg, allowedId, nowMs) {
     await saveState(env, state);
     await tgApi(env, "sendMessage", {
       chat_id: chatId,
-      text: `▶️ 예약 자동 발행을 재개했습니다.\n다음 슬롯: ${findNextSlot(kst.hhmm)}`,
+      text: `▶️ 예약 자동 발행을 재개했습니다.\n다음 슬롯: ${findNextSlot(kst.hhmm, state.start_after_ms, nowMs)}`,
     });
     return;
   }
@@ -285,7 +294,7 @@ async function handleTextCommand(env, msg, allowedId, nowMs) {
         "• /재개 : 정시 자동 발행 재개\n" +
         "• /주제 <키워드> : 특정 이슈 초안 즉시 생성\n\n" +
         "발행 스케줄 (하루 8건 KST)\n" +
-        "• 일과(일반): 08:00 · 10:30 · 13:00 · 15:30 · 18:30 · 21:00\n" +
+        "• 일과(일반): 08:00 · 10:00 · 12:30 · 15:00 · 18:00 · 21:00\n" +
         "• 새벽(글로벌): 01:00 · 04:30",
     });
   }
@@ -305,6 +314,11 @@ export async function runScheduledTick(env, nowMs = Date.now()) {
   if (state.paused) {
     await saveState(env, state);
     return { triggered: false, reason: "paused" };
+  }
+
+  if (state.start_after_ms && nowMs < state.start_after_ms - 5 * 60 * 1000) {
+    await saveState(env, state);
+    return { triggered: false, reason: `before start_after (${getKstInfo(state.start_after_ms).dateTimeStr} KST)` };
   }
 
   const queueKey = slotEntry.queue;
@@ -366,7 +380,8 @@ export default {
     if (
       url.pathname === "/queue/status" ||
       url.pathname === "/queue/enqueue" ||
-      url.pathname === "/queue/ack-manual"
+      url.pathname === "/queue/ack-manual" ||
+      url.pathname === "/queue/config"
     ) {
       const adminSecret = request.headers.get("X-Admin-Secret") || "";
       if (!env.TELEGRAM_WEBHOOK_SECRET || !timingSafeEqual(adminSecret, env.TELEGRAM_WEBHOOK_SECRET)) {
@@ -386,6 +401,8 @@ export default {
         return new Response(
           JSON.stringify({
             paused: state.paused,
+            start_after_ms: state.start_after_ms,
+            start_after_kst: state.start_after_ms ? getKstInfo(state.start_after_ms).dateTimeStr : "",
             general_count: state.general.length,
             global_count: state.global.length,
             manual_count: state.manual_requests.length,
@@ -393,7 +410,43 @@ export default {
             global: state.global,
             manual_requests: state.manual_requests,
             now_kst: kst.dateTimeStr,
-            next_slot_kst: findNextSlot(kst.hhmm),
+            next_slot_kst: findNextSlot(kst.hhmm, state.start_after_ms, nowMs),
+          }),
+          { headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      if (request.method === "POST" && url.pathname === "/queue/config") {
+        let body;
+        try {
+          body = await request.json();
+        } catch {
+          return new Response("Bad Request", { status: 400 });
+        }
+        const state = await loadState(env);
+        if (typeof body?.paused === "boolean") {
+          state.paused = body.paused;
+        }
+        if (typeof body?.start_after_iso === "string") {
+          if (!body.start_after_iso.trim()) {
+            state.start_after_ms = 0;
+          } else {
+            const parsed = Date.parse(body.start_after_iso);
+            if (Number.isNaN(parsed)) {
+              return new Response("Invalid start_after_iso", { status: 400 });
+            }
+            state.start_after_ms = parsed;
+          }
+        }
+        await saveState(env, state);
+        const kst = getKstInfo(nowMs);
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            paused: state.paused,
+            start_after_ms: state.start_after_ms,
+            start_after_kst: state.start_after_ms ? getKstInfo(state.start_after_ms).dateTimeStr : "",
+            next_slot_kst: findNextSlot(kst.hhmm, state.start_after_ms, nowMs),
           }),
           { headers: { "Content-Type": "application/json" } },
         );

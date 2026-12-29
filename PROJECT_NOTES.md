@@ -105,9 +105,10 @@
   2. **렌더링 & 큐 적재 (`render_incoming.yml` + `scripts/render_incoming.py`)**:
      - `drafts/incoming/*.json` 푸시 자동 감지 → GitHub Actions에서 4:5 PNG 3장 렌더링 → GitHub Pages 반영 → Cloudflare KV 대기 큐 등록 → 텔레그램 Opt-out 미리보기 전송(`[🗑 큐에서 빼기]` / `[⚡ 지금 즉시 발행]`).
   3. **정시 자동 발행 & 리모컨 (`cloudflare_worker/src/index.js`, KV `QUEUE_KV`, Cron `0,30 * * * *`)**:
-     - 일과 6슬롯(일반): `08:00 · 10:30 · 13:00 · 15:30 · 18:30 · 21:00 KST`
+     - 일과 6슬롯(일반): `08:00 · 10:00 · 12:30 · 15:00 · 18:00 · 21:00 KST`
      - 새벽 2슬롯(글로벌): `01:00 · 04:30 KST`
-     - 텔레그램 리모컨 명령어: `/큐`, `/일시정지`, `/재개`, `/주제 <키워드>`, `/도움` (본인 `ALLOWED_USER_ID` 전용)
+     - 시작 시각 게이트(`start_after_ms`): `2026-12-30 10:00 KST`부터 첫 자동 업로드 시작 설정
+     - 텔레그램 리모컨 명령어: `/큐`, `/일시정지`, `/재개`, `/주제 <키워드>` (Antigravity Pro KV 요청 큐 연동), `/도움` (본인 `ALLOWED_USER_ID` 전용)
 
 ---
 
