@@ -31,6 +31,7 @@
   - `GEMINI_API_KEY` : [Google AI Studio](https://aistudio.google.com/apikey)에서 발급받은 API 키
   - `TELEGRAM_BOT_TOKEN` : `@BotFather`에서 받은 봇 토큰
   - `TELEGRAM_CHAT_ID` : 내 텔레그램 Chat ID 숫자
+  - `ALLOWED_USER_ID` : 봇 사용을 허용할 내 텔레그램 User ID 숫자 (화이트리스트 필터용)
   - `GH_PAT` *(선택 — 매월 토큰 자동 갱신용)* : GitHub `Settings → Developer settings → Personal access tokens`에서 `repo` 권한 토큰 1개 발급
 - **Variables (`Variables` 탭 → `New repository variable`):**
   - `PAGES_BASE_URL` : `https://<내아이디>.github.io/issue-balance-bot` (끝에 `/` 제외)

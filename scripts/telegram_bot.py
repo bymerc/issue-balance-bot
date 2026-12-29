@@ -10,6 +10,111 @@ from typing import Any
 
 import requests
 
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def _load_dotenv() -> None:
+    """Load local .env values without overriding already-set environment variables."""
+    env_path = ROOT / ".env"
+    if not env_path.exists():
+        return
+    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip().strip('"').strip("'")
+        if key:
+            os.environ.setdefault(key, value)
+
+
+_load_dotenv()
+
+
+def _get_allowed_user_id() -> str:
+    _load_dotenv()
+    return os.getenv("ALLOWED_USER_ID", "").strip()
+
+
+def _extract_sender_id(update: dict[str, Any]) -> str | None:
+    """Extract sender's from.id from any incoming Telegram update."""
+    for key in (
+        "callback_query",
+        "message",
+        "edited_message",
+        "channel_post",
+        "edited_channel_post",
+        "inline_query",
+        "chosen_inline_result",
+        "my_chat_member",
+        "chat_member",
+        "chat_join_request",
+    ):
+        payload = update.get(key)
+        if isinstance(payload, dict):
+            sender = payload.get("from")
+            if isinstance(sender, dict) and sender.get("id") is not None:
+                return str(sender["id"])
+    return None
+
+
+def is_allowed_user(update: dict[str, Any]) -> bool:
+    """Return True strictly if the sender's from.id matches ALLOWED_USER_ID."""
+    allowed_id = _get_allowed_user_id()
+    if not allowed_id:
+        return False
+    sender_id = _extract_sender_id(update)
+    return sender_id is not None and sender_id == allowed_id
+
+
+def _handle_update(
+    upd: dict[str, Any],
+    chat_id: str,
+    cb_token: str,
+    prompt_msg_id: int | None,
+) -> str | None:
+    """Handle an incoming update. Silently ignore any non-whitelisted sender immediately."""
+    if not is_allowed_user(upd):
+        return None
+
+    cb = upd.get("callback_query")
+    if cb:
+        from_chat = str(cb.get("message", {}).get("chat", {}).get("id", ""))
+        if from_chat != str(chat_id):
+            return None
+        data = cb.get("data", "")
+        cb_id = cb["id"]
+        if data == f"approve:{cb_token}":
+            requests.post(
+                _api("answerCallbackQuery"),
+                data={"callback_query_id": cb_id, "text": "승인 확인! 발행을 시작합니다."},
+                timeout=15,
+            )
+            _clear_buttons(chat_id, prompt_msg_id)
+            return "approved"
+        if data == f"reject:{cb_token}":
+            requests.post(
+                _api("answerCallbackQuery"),
+                data={"callback_query_id": cb_id, "text": "이번 초안을 패스했습니다."},
+                timeout=15,
+            )
+            _clear_buttons(chat_id, prompt_msg_id)
+            return "rejected"
+        requests.post(_api("answerCallbackQuery"), data={"callback_query_id": cb_id}, timeout=15)
+        return None
+
+    msg = upd.get("message")
+    if msg and str(msg.get("chat", {}).get("id", "")) == str(chat_id):
+        txt = (msg.get("text") or "").strip()
+        if txt in ("승인", "/ok", "발행"):
+            _clear_buttons(chat_id, prompt_msg_id)
+            return "approved"
+        if txt in ("취소", "패스", "/cancel"):
+            _clear_buttons(chat_id, prompt_msg_id)
+            return "rejected"
+    return None
+
 
 def _api(method: str) -> str:
     token = os.environ["TELEGRAM_BOT_TOKEN"]
@@ -128,40 +233,9 @@ def send_preview_and_wait_approval(
 
         for upd in resp.get("result", []):
             offset = upd["update_id"] + 1
-            cb = upd.get("callback_query")
-            if cb:
-                from_chat = str(cb.get("message", {}).get("chat", {}).get("id", ""))
-                if from_chat and from_chat != str(chat_id):
-                    continue
-                data = cb.get("data", "")
-                cb_id = cb["id"]
-                if data == f"approve:{cb_token}":
-                    requests.post(
-                        _api("answerCallbackQuery"),
-                        data={"callback_query_id": cb_id, "text": "승인 확인! 발행을 시작합니다."},
-                        timeout=15,
-                    )
-                    _clear_buttons(chat_id, prompt_msg_id)
-                    return "approved"
-                if data == f"reject:{cb_token}":
-                    requests.post(
-                        _api("answerCallbackQuery"),
-                        data={"callback_query_id": cb_id, "text": "이번 초안을 패스했습니다."},
-                        timeout=15,
-                    )
-                    _clear_buttons(chat_id, prompt_msg_id)
-                    return "rejected"
-                requests.post(_api("answerCallbackQuery"), data={"callback_query_id": cb_id}, timeout=15)
-
-            msg = upd.get("message")
-            if msg and str(msg.get("chat", {}).get("id")) == str(chat_id):
-                txt = (msg.get("text") or "").strip()
-                if txt in ("승인", "/ok", "발행"):
-                    _clear_buttons(chat_id, prompt_msg_id)
-                    return "approved"
-                if txt in ("취소", "패스", "/cancel"):
-                    _clear_buttons(chat_id, prompt_msg_id)
-                    return "rejected"
+            decision = _handle_update(upd, chat_id, cb_token, prompt_msg_id)
+            if decision in ("approved", "rejected"):
+                return decision
         time.sleep(2)
 
     _clear_buttons(chat_id, prompt_msg_id)
