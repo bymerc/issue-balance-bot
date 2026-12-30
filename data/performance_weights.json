@@ -1,0 +1,42 @@
+{
+  "updated_kst": "2026-12-30 20:08",
+  "sample_size": 5,
+  "baseline_engagement": 0.84,
+  "category_weights": {
+    "IT·생활·국제": 0.3,
+    "경제·부동산": -1.2,
+    "사회·교육·노동": 1.5,
+    "정치": -1.44
+  },
+  "tier_weights": {
+    "major": -0.6
+  },
+  "topic_tag_weights": {
+    "경제": 0.24,
+    "시사": 0.3,
+    "정치뉴스": -1.44
+  },
+  "slot_hour_weights": {
+    "00": 1.5,
+    "18": -0.9,
+    "22": -1.68,
+    "23": 0.3
+  },
+  "tag_stats": {
+    "경제": {
+      "count": 2,
+      "avg_engagement": 1.1,
+      "weight": 0.24
+    },
+    "시사": {
+      "count": 1,
+      "avg_engagement": 1.2,
+      "weight": 0.3
+    },
+    "정치뉴스": {
+      "count": 2,
+      "avg_engagement": 0.4,
+      "weight": -1.44
+    }
+  }
+}

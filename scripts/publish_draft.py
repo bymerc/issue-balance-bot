@@ -96,10 +96,12 @@ def main() -> None:
             except Exception as poll_exc:
                 print(f"[Warn] Poll reply skipped for {post_id}: {poll_exc}")
 
+        now_kst = datetime.now(KST)
         entry = {
-            "date": datetime.now(KST).strftime("%Y-%m-%d %H:%M"),
+            "date": now_kst.strftime("%Y-%m-%d %H:%M"),
             "title": title,
             "threads_post_id": post_id,
+            "slot_hour": now_kst.strftime("%H"),
         }
         if poll_reply_id:
             entry["poll_reply_id"] = poll_reply_id
@@ -111,7 +113,21 @@ def main() -> None:
             entry["category"] = category
         if issue_cluster:
             entry["issue_cluster"] = issue_cluster
-        entry["track"] = meta.get("track") or meta.get("vs_json", {}).get("track", "core")
+        topic_tag = meta.get("topic_tag") or meta.get("vs_json", {}).get("threadsTopicTag", "")
+        if topic_tag:
+            entry["topic_tag"] = topic_tag
+        raw_tier = str(meta.get("tier") or meta.get("vs_json", {}).get("tier") or "").strip().lower()
+        track = meta.get("track") or meta.get("vs_json", {}).get("track", "core")
+        resolved_tier = raw_tier if raw_tier in ("major", "mid", "buzz") else ("buzz" if track == "buzz" else "major")
+        entry["tier"] = resolved_tier
+        entry["track"] = "buzz" if resolved_tier == "buzz" else "core"
+        if meta.get("priority_score") is not None:
+            entry["priority_score"] = round(float(meta["priority_score"]), 1)
+        caption_style = meta.get("caption_style") or meta.get("vs_json", {}).get("captionStyle", "")
+        if caption_style:
+            entry["caption_style"] = caption_style
+        if meta.get("caption"):
+            entry["caption"] = str(meta["caption"])[:360]
         hist["posted"].append(entry)
         hist_path.write_text(json.dumps(hist, ensure_ascii=False, indent=2), encoding="utf-8")
 

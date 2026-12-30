@@ -12,6 +12,68 @@ const ALL_SLOTS = [
 const MAX_DRAFT_AGE_HOURS = 48;
 const MIN_OPTOUT_MINUTES = 10;
 const CLOUD_FALLBACK_COOLDOWN_MS = 90 * 60 * 1000;
+const ANTI_STARVATION_MS = 24 * 60 * 60 * 1000;
+
+const SLOT_RULES = {
+  "07:30": { mode: "tier_then_score", order: ["major", "mid", "buzz"] },
+  "09:00": { mode: "tier_then_score", order: ["major", "mid", "buzz"] },
+  "11:00": { mode: "tier_then_score", order: ["mid", "major", "buzz"] },
+  "12:30": { mode: "tier_then_score", order: ["buzz", "mid", "major"] },
+  "14:30": { mode: "tier_then_score", order: ["mid", "buzz", "major"] },
+  "16:30": { mode: "tier_then_score", order: ["buzz", "mid", "major"] },
+  "18:00": { mode: "highest_score" },
+  "20:00": { mode: "highest_score" },
+  "22:00": { mode: "highest_score" },
+  "00:30": { mode: "highest_score" },
+  "03:00": { mode: "highest_score" },
+  "05:30": { mode: "highest_score" },
+};
+
+function normalizeTier(item) {
+  const t = String(item?.tier || "").trim().toLowerCase();
+  if (t === "major" || t === "mid" || t === "buzz") return t;
+  return item?.track === "buzz" ? "buzz" : "major";
+}
+
+function effectiveScore(item, nowMs) {
+  const raw = Number(item?.priority_score);
+  const base = Number.isFinite(raw) ? raw : 50;
+  const ageMs = item?.enqueued_at ? Math.max(0, nowMs - Number(item.enqueued_at)) : 0;
+  return base + (ageMs >= ANTI_STARVATION_MS ? 20 : 0);
+}
+
+export function pickDraftIndexForSlot(list, slotEntry, nowMs = Date.now()) {
+  if (!Array.isArray(list) || list.length === 0) return -1;
+  const minReadyAt = nowMs - MIN_OPTOUT_MINUTES * 60 * 1000;
+  const readyIndices = [];
+  for (let i = 0; i < list.length; i++) {
+    const enq = Number(list[i]?.enqueued_at || 0);
+    if (!enq || enq <= minReadyAt) readyIndices.push(i);
+  }
+  const pool = readyIndices.length > 0 ? readyIndices : list.map((_, i) => i);
+  const rule = (slotEntry && SLOT_RULES[slotEntry.time]) || { mode: "highest_score" };
+
+  if (rule.mode === "tier_then_score" && Array.isArray(rule.order)) {
+    for (const wantedTier of rule.order) {
+      const matched = pool.filter((idx) => normalizeTier(list[idx]) === wantedTier);
+      if (matched.length > 0) {
+        matched.sort((a, b) => {
+          const scoreDiff = effectiveScore(list[b], nowMs) - effectiveScore(list[a], nowMs);
+          if (Math.abs(scoreDiff) > 0.01) return scoreDiff;
+          return Number(list[a]?.enqueued_at || 0) - Number(list[b]?.enqueued_at || 0);
+        });
+        return matched[0];
+      }
+    }
+  }
+
+  pool.sort((a, b) => {
+    const scoreDiff = effectiveScore(list[b], nowMs) - effectiveScore(list[a], nowMs);
+    if (Math.abs(scoreDiff) > 0.01) return scoreDiff;
+    return Number(list[a]?.enqueued_at || 0) - Number(list[b]?.enqueued_at || 0);
+  });
+  return pool[0];
+}
 
 function timingSafeEqual(a, b) {
   if (typeof a !== "string" || typeof b !== "string") return false;
@@ -226,13 +288,23 @@ async function triggerGithubCloudFallback(env, topicMode) {
 
 function formatQueueMessage(state, hhmm, nowMs = Date.now()) {
   const statusLine = state.paused ? "⏸ 상태: 일시정지 (자동 발행 멈춤)" : "▶️ 상태: 자동 발행 활성 (하루 12건)";
+  const tierLabel = { major: "대형", mid: "중형", buzz: "화제" };
   const genLines = state.general.length
     ? state.general
-        .map((x, i) => `  ${i + 1}. [${x.track === "buzz" ? "화제" : x.category || "일반"}] ${x.title || x.draft_id}`)
+        .map((x, i) => {
+          const t = normalizeTier(x);
+          const sc = Number.isFinite(Number(x.priority_score)) ? Math.round(Number(x.priority_score)) : 50;
+          return `  ${i + 1}. [${tierLabel[t]}|${sc}점] ${x.title || x.draft_id}`;
+        })
         .join("\n")
     : "  (비어 있음)";
   const globLines = state.global.length
-    ? state.global.map((x, i) => `  ${i + 1}. [글로벌] ${x.title || x.draft_id}`).join("\n")
+    ? state.global
+        .map((x, i) => {
+          const sc = Number.isFinite(Number(x.priority_score)) ? Math.round(Number(x.priority_score)) : 50;
+          return `  ${i + 1}. [글로벌|${sc}점] ${x.title || x.draft_id}`;
+        })
+        .join("\n")
     : "  (비어 있음)";
   const manualList = state.manual_requests || [];
   const manualSection = manualList.length
@@ -374,12 +446,9 @@ export async function runScheduledTick(env, nowMs = Date.now()) {
     if (!list.length) {
       publishResult = { triggered: false, reason: `${queueKey} queue empty at ${kst.slotHHMM}` };
     } else {
-      // Prefer oldest item that has waited at least MIN_OPTOUT_MINUTES for human monitoring
-      const minReadyAt = nowMs - MIN_OPTOUT_MINUTES * 60 * 1000;
-      let pickIdx = list.findIndex((item) => !item.enqueued_at || item.enqueued_at <= minReadyAt);
-      if (pickIdx === -1) {
-        pickIdx = 0;
-      }
+      // Slot-aware 3-tier + priority_score picker (with 24h anti-starvation boost)
+      let pickIdx = pickDraftIndexForSlot(list, slotEntry, nowMs);
+      if (pickIdx < 0) pickIdx = 0;
 
       const [chosen] = list.splice(pickIdx, 1);
       if (state.dispatched.includes(chosen.draft_id)) {
@@ -407,9 +476,11 @@ export async function runScheduledTick(env, nowMs = Date.now()) {
         } else {
           if (chatId) {
             const label = queueKey === "global" ? "글로벌" : "일반";
+            const tLabel = { major: "대형", mid: "중형", buzz: "화제" }[normalizeTier(chosen)] || "일반";
+            const sc = Number.isFinite(Number(chosen.priority_score)) ? Math.round(Number(chosen.priority_score)) : 50;
             await tgApi(env, "sendMessage", {
               chat_id: chatId,
-              text: `⏰ [${kst.slotHHMM} ${label} 자동발행 시작]\n제목: ${chosen.title || chosen.draft_id}\n남은 대기: 일반 ${state.general.length}건 · 글로벌 ${state.global.length}건`,
+              text: `⏰ [${kst.slotHHMM} ${label} 자동발행 시작]\n[${tLabel}|${sc}점] ${chosen.title || chosen.draft_id}\n남은 대기: 일반 ${state.general.length}건 · 글로벌 ${state.global.length}건`,
             });
           }
           publishResult = { triggered: true, draft_id: chosen.draft_id, queue: queueKey, slot: kst.slotHHMM };
@@ -581,12 +652,17 @@ export default {
             state.general.some((x) => x.draft_id === draftId) ||
             state.global.some((x) => x.draft_id === draftId);
           if (exists) continue;
+          const resolvedTier = normalizeTier(item);
+          const rawScore = Number(item?.priority_score);
           state[queueType].push({
             draft_id: draftId,
             title: String(item?.title || ""),
             category: String(item?.category || ""),
             issue_cluster: String(item?.issue_cluster || ""),
-            track: item?.track === "buzz" ? "buzz" : "core",
+            track: resolvedTier === "buzz" ? "buzz" : "core",
+            tier: resolvedTier,
+            priority_score: Number.isFinite(rawScore) ? rawScore : 50,
+            topic_tag: String(item?.topic_tag || ""),
             created_kst: String(item?.created_kst || getKstInfo(nowMs).dateTimeStr),
             enqueued_at: nowMs,
           });
@@ -627,12 +703,17 @@ export default {
             state.general.some((x) => x.draft_id === draftId) ||
             state.global.some((x) => x.draft_id === draftId);
           if (!exists) {
+            const resolvedTier = normalizeTier(body);
+            const rawScore = Number(body?.priority_score);
             state[queueType].push({
               draft_id: draftId,
               title: String(body?.title || ""),
               category: String(body?.category || ""),
               issue_cluster: String(body?.issue_cluster || ""),
-              track: body?.track === "buzz" ? "buzz" : "core",
+              track: resolvedTier === "buzz" ? "buzz" : "core",
+              tier: resolvedTier,
+              priority_score: Number.isFinite(rawScore) ? rawScore : 50,
+              topic_tag: String(body?.topic_tag || ""),
               created_kst: String(body?.created_kst || getKstInfo(nowMs).dateTimeStr),
               enqueued_at: nowMs,
             });

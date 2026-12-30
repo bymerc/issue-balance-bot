@@ -92,13 +92,21 @@ def _record_posted(
     draft_id: str = "",
     category: str = "",
     issue_cluster: str = "",
+    topic_tag: str = "",
+    tier: str = "",
+    track: str = "",
+    priority_score: float | None = None,
+    caption_style: str = "",
+    caption: str = "",
 ) -> None:
     hist_path = ROOT / "data" / "posted_history.json"
     data = json.loads(hist_path.read_text(encoding="utf-8")) if hist_path.exists() else {"posted": []}
-    entry = {
-        "date": datetime.now(KST).strftime("%Y-%m-%d %H:%M"),
+    now_kst = datetime.now(KST)
+    entry: dict[str, Any] = {
+        "date": now_kst.strftime("%Y-%m-%d %H:%M"),
         "title": title,
         "threads_post_id": post_id,
+        "slot_hour": now_kst.strftime("%H"),
     }
     if draft_id:
         entry["draft_id"] = draft_id
@@ -106,6 +114,17 @@ def _record_posted(
         entry["category"] = category
     if issue_cluster:
         entry["issue_cluster"] = issue_cluster
+    if topic_tag:
+        entry["topic_tag"] = topic_tag
+    resolved_tier = tier if tier in ("major", "mid", "buzz") else ("buzz" if track == "buzz" else "major")
+    entry["tier"] = resolved_tier
+    entry["track"] = "buzz" if resolved_tier == "buzz" else "core"
+    if priority_score is not None:
+        entry["priority_score"] = round(float(priority_score), 1)
+    if caption_style:
+        entry["caption_style"] = caption_style
+    if caption:
+        entry["caption"] = caption[:360]
     data["posted"].append(entry)
     hist_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -171,17 +190,27 @@ def run() -> None:
         shutil.copy2(png, dest)
         public_urls.append(f"{pages_base_url}/media/{draft_id}/{safe_name}")
 
+    raw_tier = str(vs_json.get("tier") or "").strip().lower()
+    tier = raw_tier if raw_tier in ("major", "mid", "buzz") else ("buzz" if vs_json.get("track") == "buzz" else "major")
+    try:
+        priority_score = float(vs_json.get("priorityScore") or 50.0)
+    except (TypeError, ValueError):
+        priority_score = 50.0
+
     meta = {
         "draft_id": draft_id,
         "display_filename": render_res["base_filename"],
         "created_kst": datetime.now(KST).strftime("%Y-%m-%d %H:%M"),
         "category": vs_json.get("category", ""),
         "issue_cluster": vs_json.get("issueCluster", ""),
-        "track": "buzz" if vs_json.get("track") == "buzz" else "core",
+        "track": "buzz" if tier == "buzz" else "core",
+        "tier": tier,
+        "priority_score": priority_score,
+        "caption_style": str(vs_json.get("captionStyle") or ""),
         "queue_type": topic_mode,
         "is_update": bool(vs_json.get("isUpdate", False)),
         "caption": render_res["caption"],
-        "topic_tag": vs_json.get("threadsTopicTag", "시사"),
+        "topic_tag": vs_json.get("threadsTopicTag", "사회"),
         "image_urls": public_urls,
         "vs_json": vs_json,
     }
@@ -256,6 +285,12 @@ def run() -> None:
         draft_id=draft_id,
         category=meta.get("category", ""),
         issue_cluster=meta.get("issue_cluster", ""),
+        topic_tag=meta.get("topic_tag", ""),
+        tier=meta.get("tier", ""),
+        track=meta.get("track", ""),
+        priority_score=meta.get("priority_score"),
+        caption_style=meta.get("caption_style", ""),
+        caption=meta.get("caption", ""),
     )
     _git_push_media(f"published: {draft_id}")
     send_text(f"✅ 스레드 발행 완료!\n제목: {vs_json['s1Title']}\n확인: https://www.threads.com/@issue.balance")

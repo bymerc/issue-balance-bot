@@ -19,7 +19,10 @@ from issue_selector import (
     find_similar_record as _selector_find_similar,
     has_milestone_hint as _selector_has_milestone,
     parse_kst_date as _parse_kst_date,
+    pick_next_caption_style,
+    route_active_topic_tag,
     validate_category_fit,
+    validate_threads_caption,
 )
 
 KST = timezone(timedelta(hours=9))
@@ -135,18 +138,20 @@ PASS1_SYSTEM = """당신은 한국 중립 시사 채널 '이슈밸(@issue.balanc
   "s3Dissent": "s3ThirdPoints와 겹치지 않는 내부 이견·추가 변수 1줄 (20~35자)",
   "s3Schedule": "향후 지켜볼 구체적 일정·변수 1줄 (20~35자)",
   "footer": "판단은 독자의 몫",
-  "threadsCaption": "100~220자 자연스러운 질문 훅 + 핵심 대립 2~3줄 (주의: '[VS 뉴스]' 말머리, '옆으로 넘겨...' 등 복붙 안내문, 좋아요/댓글/공유 유도 문구, 외부 URL 절대 금지 / 매 글마다 다르게 작성)",
-  "threadsTopicTag": "이슈별 구체적 한국어 검색 태그 (예: AI, 부동산, 금융, 소비, 직장인, 테크, 교육, 사회이슈, 시사이슈 — '정치뉴스' 및 #, ., & 절대 금지)",
+  "threadsCaption": "100~220자, 지시된 [권장 캡션 스타일]과 [권장 활성 태그 프레이밍 관점]에 맞춰 작성 (주의: '[VS 뉴스]' 말머리, '옆으로 넘겨...' 복붙 안내문, 좋아요/댓글/공유/팔로우 유도 문구, 외부 URL, #해시태그 절대 금지 / 최근 캡션과 도입부·어미·문체 반복 금지)",
+  "threadsTopicTag": "제공된 [권장 활성 태그] 우선 사용 (예: 부동산, 재테크, 주식, 경제, 직장인, 자영업, AI, IT, 교육, 육아, 문화, 연예, 생활, 국제, 사회, 뉴스 — '정치뉴스', '시사이슈' 및 #, ., & 절대 금지)",
   "pollQuestion": "첫 답글 네이티브 투표용 중립 질문 1줄 (60자 이내)",
   "pollOptionA": "찬성 입장 요약 (25자 이내)",
   "pollOptionB": "반대 입장 요약 (25자 이내)",
+  "tier": "major 또는 mid 또는 buzz",
+  "captionStyle": "제공된 권장 캡션 스타일 id",
   "track": "core 또는 buzz",
   "sourceUrls": ["서로 다른 언론사 기사 URL 2~4개"]
 }
 """
 
 PASS2_SYSTEM = """당신은 '이슈밸'의 팩트체크·중립성·중복 제거 감사관입니다.
-1차 초안 JSON과 교차 수집된 원문 기사 목록, 그리고 자동 감지된 내부 중복 경고를 대조해 다음 7가지를 엄격히 검증하고 수정된 최종 JSON만 출력하세요.
+1차 초안 JSON과 교차 수집된 원문 기사 목록, 그리고 자동 감지된 내부 중복·캡션 정책 경고를 대조해 다음 8가지를 엄격히 검증하고 수정된 최종 JSON만 출력하세요.
 1. 환각 검증: 원문 기사에 없는 숫자·날짜·발언·단체명이 있으면 즉시 제거하거나 원문 확인 내용으로 수정.
 2. 기준시점 검증: 실시간 변동 수치(집회 인원, 대학 수, 여론조사, 시세 등)에 기준 날짜/시점이 빠졌으면 보완.
 3. 편향/감정어 제거: 감정적 형용사나 한쪽 언론사 프레이밍에 치우친 표현을 완전히 건조한 표현으로 교정.
@@ -156,7 +161,8 @@ PASS2_SYSTEM = """당신은 '이슈밸'의 팩트체크·중립성·중복 제�
    - 1장에서 쓴 구체 수치·표현을 2장에서 반복하지 말고, 1장은 큰 방향/프레임으로 추상화하고 2장에 구체 수치·근거를 배치하세요.
    - 3장의 s3ThirdPoints와 s3Dissent가 1·2장 논리를 되풀이하거나 서로 겹치면 완전히 새로운 제3자 관점·추가 변수로 교체하세요.
 6. 쟁점 2축 분리: s2Topic1과 s2Topic2가 같은 논리를 말만 바꿔 반복하고 있다면 서로 다른 차원의 쟁점으로 명확히 구분.
-7. 고정값 유지: s1Badge는 반드시 "VS 뉴스 · 한눈에 보기", footer는 반드시 "판단은 독자의 몫", 1·2장 좌우 라벨/태그는 반드시 왼쪽 "찬성 측", 오른쪽 "반대 측"으로 고정.
+7. 캡션 다양화 및 정책 검증: threadsCaption이 지시된 [권장 캡션 스타일]과 [권장 활성 태그] 관점을 따르며, 금지 표현('[VS 뉴스]', '옆으로 넘겨', 좋아요/댓글 유도, URL, #해시태그) 및 최근 캡션과의 문구·도입부·어미 반복이 없도록 다듬으세요.
+8. 고정값 유지: s1Badge는 반드시 "VS 뉴스 · 한눈에 보기", footer는 반드시 "판단은 독자의 몫", 1·2장 좌우 라벨/태그는 반드시 왼쪽 "찬성 측", 오른쪽 "반대 측"으로 고정.
 """
 
 
@@ -481,6 +487,9 @@ def _enforce_fixed_fields(
     issue_cluster: str,
     is_update: bool,
     track: str = "core",
+    tier: str = "",
+    priority_score: float = 50.0,
+    caption_style: str = "",
 ) -> dict[str, Any]:
     data["s1Badge"] = "VS 뉴스 · 한눈에 보기"
     data["footer"] = "판단은 독자의 몫"
@@ -493,12 +502,23 @@ def _enforce_fixed_fields(
     data["category"] = category
     data["issueCluster"] = issue_cluster or data.get("s1Title", "")
     data["isUpdate"] = is_update
-    resolved_track = "buzz" if str(data.get("track") or track).strip().lower() == "buzz" else "core"
-    data["track"] = resolved_track
-    clean_tag = re.sub(r"[#.&]+", "", str(data.get("threadsTopicTag") or "")).strip()[:30]
-    if clean_tag in POLITICAL_PENALTY_TAGS:
-        clean_tag = "시사이슈"
-    data["threadsTopicTag"] = clean_tag if clean_tag else CATEGORY_TO_TAG.get(category, "시사이슈")
+    resolved_tier = str(data.get("tier") or tier or "").strip().lower()
+    if resolved_tier not in ("major", "mid", "buzz"):
+        resolved_tier = "buzz" if str(data.get("track") or track).strip().lower() == "buzz" else "major"
+    data["tier"] = resolved_tier
+    data["track"] = "buzz" if resolved_tier == "buzz" else "core"
+    try:
+        data["priorityScore"] = round(float(data.get("priorityScore") or priority_score or 50.0), 1)
+    except (TypeError, ValueError):
+        data["priorityScore"] = 50.0
+    data["captionStyle"] = str(data.get("captionStyle") or caption_style or "").strip()[:32]
+    routed_tag, _angle = route_active_topic_tag(
+        title=str(data.get("s1Title") or issue_cluster),
+        summary=f"{data.get('s1Fact', '')} {data.get('threadsCaption', '')}",
+        category=category,
+        raw_tag=str(data.get("threadsTopicTag") or ""),
+    )
+    data["threadsTopicTag"] = routed_tag
     custom_caption = str(data.get("threadsCaption") or "").strip()
     if custom_caption:
         custom_caption = re.sub(r"^\[VS\s*뉴스\]\s*", "", custom_caption).strip()
@@ -639,12 +659,55 @@ def generate_vs_news_json(
             f"- 1장 s1Fact에 이전 상황 대비 무엇이 새로 달라졌는지 명확히 반영하세요.\n"
         )
 
+    # Build framing, active tag & rotating caption style guidance from recent drafts/history
+    recent_captions = [
+        str(d.get("caption") or "").strip()
+        for d in drafts[-8:]
+        if str(d.get("caption") or "").strip()
+    ]
+    for h in history[-5:]:
+        hc = str(h.get("caption") or "").strip()
+        if hc and hc not in recent_captions:
+            recent_captions.append(hc)
+    recent_styles = [
+        str(d.get("caption_style") or "").strip()
+        for d in drafts[-4:]
+        if str(d.get("caption_style") or "").strip()
+    ]
+    next_style = pick_next_caption_style(recent_captions, recent_styles)
+    rec_tag, angle_hint = route_active_topic_tag(
+        title=issue_cluster,
+        summary=picked.get("reason", "") + " " + " ".join(a.get("title", "") for a in dossier[:3]),
+        category=category,
+    )
+    matched_cluster = next(
+        (c for c in (list(trending_clusters or []) + list(buzz_clusters or [])) if c.get("topic") and (c.get("topic") in issue_cluster or issue_cluster in c.get("topic"))),
+        None,
+    )
+    picked_tier = str(
+        (matched_cluster or {}).get("tier")
+        or ("buzz" if str(picked.get("track", "")).strip().lower() == "buzz" else "mid")
+    ).strip().lower()
+    if picked_tier not in ("major", "mid", "buzz"):
+        picked_tier = "major"
+    picked_score = float((matched_cluster or {}).get("score") or 50.0)
+    recent_caps_block = (
+        "\n[최근 5건 캡션 — 도입부·어미·문장 구조 반복 절대 금지]\n"
+        + "\n".join(f"- {c[:120]}" for c in recent_captions[-5:])
+        + "\n"
+        if recent_captions
+        else ""
+    )
+
     # Stage 3 - Pass 1: Draft strictly balanced 3-slide VS News JSON
     p1_prompt = (
         f"현재 시각: {now_kst}\n"
         f"[선정된 핵심 이슈]: {issue_cluster}\n"
-        f"[카테고리]: {category}\n"
-        f"[선정 배경]: {picked.get('reason', '')}{update_hint}\n\n"
+        f"[카테고리]: {category} | [티어]: {picked_tier}\n"
+        f"[권장 활성 태그]: {rec_tag} (threadsTopicTag에 그대로 사용)\n"
+        f"[권장 프레이밍 관점]: {angle_hint} (캡션 첫 문장 훅을 이 관점으로 정렬)\n"
+        f"[권장 캡션 스타일]: id={next_style['id']} — {next_style['guide']}\n"
+        f"[선정 배경]: {picked.get('reason', '')}{update_hint}{recent_caps_block}\n\n"
         f"[교차 수집된 다매체 원문 기사 목록 ({len(dossier)}건)]\n{articles_text}"
     )
     res1 = _call_with_retry(
@@ -658,21 +721,25 @@ def generate_vs_news_json(
     )
     draft1 = _extract_json(res1.text)
 
-    # Process B (check #1): Scan Pass 1 draft for internal cross-slide repetition
+    # Process B (check #1): Scan Pass 1 draft for internal cross-slide repetition + caption policy
     dup_warnings_1 = detect_internal_duplications(draft1)
-    print(f"[DupGate-Internal] Pass 1 warnings: {len(dup_warnings_1)} -> {dup_warnings_1}")
+    cap_warnings_1 = validate_threads_caption(draft1.get("threadsCaption", ""), recent_captions)
+    all_warnings_1 = dup_warnings_1 + [f"[캡션] {w}" for w in cap_warnings_1]
+    print(f"[DupGate-Internal] Pass 1 warnings: {len(all_warnings_1)} -> {all_warnings_1}")
     dup_block = (
-        f"\n[자동 감지된 슬라이드 내부 중복 경고 — 반드시 모두 해소]\n"
-        + "\n".join(f"- {w}" for w in dup_warnings_1)
+        f"\n[자동 감지된 슬라이드 내부 중복 및 캡션 정책 경고 — 반드시 모두 해소]\n"
+        + "\n".join(f"- {w}" for w in all_warnings_1)
         + "\n"
-        if dup_warnings_1
+        if all_warnings_1
         else "\n[자동 감지된 슬라이드 내부 중복 경고]: 없음 (그래도 1·2·3장 역할 분리 재확인)\n"
     )
 
     # Stage 3 - Pass 2: Fact audit, neutrality check & internal duplication removal
     p2_prompt = (
         f"현재 시각: {now_kst}\n"
-        f"[선정된 핵심 이슈]: {issue_cluster} ({category}){dup_block}\n"
+        f"[선정된 핵심 이슈]: {issue_cluster} ({category}, tier={picked_tier})\n"
+        f"[권장 활성 태그]: {rec_tag} | [프레이밍 관점]: {angle_hint}\n"
+        f"[권장 캡션 스타일]: id={next_style['id']} — {next_style['guide']}{recent_caps_block}{dup_block}\n"
         f"[1차 초안 JSON]\n{json.dumps(draft1, ensure_ascii=False, indent=2)}\n\n"
         f"[교차 수집된 원문 기사 목록]\n{articles_text}"
     )
@@ -687,14 +754,16 @@ def generate_vs_news_json(
     )
     final_data = _extract_json(res2.text)
 
-    # Process B (check #2): If overlaps still remain after Pass 2, run 1 targeted dedup revision
+    # Process B (check #2): If overlaps or caption violations still remain after Pass 2, run 1 targeted revision
     dup_warnings_2 = detect_internal_duplications(final_data)
-    print(f"[DupGate-Internal] Pass 2 warnings: {len(dup_warnings_2)} -> {dup_warnings_2}")
-    if dup_warnings_2:
+    cap_warnings_2 = validate_threads_caption(final_data.get("threadsCaption", ""), recent_captions)
+    all_warnings_2 = dup_warnings_2 + [f"[캡션] {w}" for w in cap_warnings_2]
+    print(f"[DupGate-Internal] Pass 2 warnings: {len(all_warnings_2)} -> {all_warnings_2}")
+    if all_warnings_2:
         p3_prompt = (
             f"현재 시각: {now_kst}\n"
-            f"[아래 슬라이드 내부 중복 경고가 아직 남아 있습니다. 해당 필드의 중복 표현·수치를 반드시 제거해 1·2·3장 역할을 완전히 분리하세요.]\n"
-            + "\n".join(f"- {w}" for w in dup_warnings_2)
+            f"[아래 슬라이드 내부 중복 및 캡션 경고가 아직 남아 있습니다. 해당 필드의 중복·금지 표현을 반드시 제거하세요.]\n"
+            + "\n".join(f"- {w}" for w in all_warnings_2)
             + f"\n\n[현재 JSON]\n{json.dumps(final_data, ensure_ascii=False, indent=2)}\n\n"
             f"[교차 수집된 원문 기사 목록]\n{articles_text}"
         )
@@ -709,7 +778,17 @@ def generate_vs_news_json(
         )
         final_data = _extract_json(res3.text)
         dup_warnings_3 = detect_internal_duplications(final_data)
-        print(f"[DupGate-Internal] Post-revision warnings: {len(dup_warnings_3)} -> {dup_warnings_3}")
+        cap_warnings_3 = validate_threads_caption(final_data.get("threadsCaption", ""), recent_captions)
+        print(f"[DupGate-Internal] Post-revision warnings: {len(dup_warnings_3) + len(cap_warnings_3)} -> {dup_warnings_3 + cap_warnings_3}")
 
-    picked_track = "buzz" if str(picked.get("track", "")).strip().lower() == "buzz" else "core"
-    return _enforce_fixed_fields(final_data, category, issue_cluster, is_update, track=picked_track)
+    picked_track = "buzz" if picked_tier == "buzz" else "core"
+    return _enforce_fixed_fields(
+        final_data,
+        category,
+        issue_cluster,
+        is_update,
+        track=picked_track,
+        tier=picked_tier,
+        priority_score=picked_score,
+        caption_style=next_style["id"],
+    )

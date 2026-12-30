@@ -30,6 +30,9 @@ def _enqueue_worker(meta: dict[str, Any], queue_type: str) -> dict[str, Any]:
         "category": meta.get("category", ""),
         "issue_cluster": meta.get("issue_cluster", ""),
         "track": meta.get("track", "core"),
+        "tier": meta.get("tier", "buzz" if meta.get("track") == "buzz" else "major"),
+        "priority_score": float(meta.get("priority_score", 50.0) or 50.0),
+        "topic_tag": meta.get("topic_tag", ""),
         "created_kst": meta.get("created_kst", ""),
         "queue_type": queue_type,
     }
@@ -60,6 +63,9 @@ def _enqueue_worker_batch(items: list[tuple[dict[str, Any], str]]) -> dict[str, 
             "category": meta.get("category", ""),
             "issue_cluster": meta.get("issue_cluster", ""),
             "track": meta.get("track", "core"),
+            "tier": meta.get("tier", "buzz" if meta.get("track") == "buzz" else "major"),
+            "priority_score": float(meta.get("priority_score", 50.0) or 50.0),
+            "topic_tag": meta.get("topic_tag", ""),
             "created_kst": meta.get("created_kst", ""),
             "queue_type": queue_type,
         }
@@ -155,17 +161,27 @@ def run() -> None:
             saved_pngs.append(dest)
             public_urls.append(f"{pages_base_url}/media/{draft_id}/{safe_name}")
 
+        raw_tier = str(vs_json.get("tier") or "").strip().lower()
+        tier = raw_tier if raw_tier in ("major", "mid", "buzz") else ("buzz" if vs_json.get("track") == "buzz" else "major")
+        try:
+            priority_score = float(vs_json.get("priorityScore") or 50.0)
+        except (TypeError, ValueError):
+            priority_score = 50.0
+
         meta = {
             "draft_id": draft_id,
             "display_filename": render_res["base_filename"],
             "created_kst": datetime.now(KST).strftime("%Y-%m-%d %H:%M"),
             "category": vs_json.get("category", ""),
             "issue_cluster": vs_json.get("issueCluster", ""),
-            "track": "buzz" if vs_json.get("track") == "buzz" else "core",
+            "track": "buzz" if tier == "buzz" else "core",
+            "tier": tier,
+            "priority_score": priority_score,
+            "caption_style": str(vs_json.get("captionStyle") or ""),
             "queue_type": queue_type,
             "is_update": bool(vs_json.get("isUpdate", False)),
             "caption": render_res["caption"],
-            "topic_tag": vs_json.get("threadsTopicTag", "시사"),
+            "topic_tag": vs_json.get("threadsTopicTag", "사회"),
             "image_urls": public_urls,
             "vs_json": vs_json,
         }

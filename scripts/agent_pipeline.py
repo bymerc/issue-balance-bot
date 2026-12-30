@@ -34,10 +34,14 @@ from collect_news import (  # noqa: E402
     load_posted_history,
     load_recent_archive_drafts,
 )
+from insights_learner import update_performance_weights  # noqa: E402
 from issue_selector import (  # noqa: E402
     detect_internal_duplications,
     find_similar_record,
+    pick_next_caption_style,
+    route_active_topic_tag,
     validate_category_fit,
+    validate_threads_caption,
 )
 
 KST = timezone(timedelta(hours=9))
@@ -59,6 +63,7 @@ REQUIRED_FIELDS = (
     "s2Topic1", "s2T1LeftText", "s2T1RightText",
     "s2Topic2", "s2T2LeftText", "s2T2RightText",
     "s3ThirdLabel", "s3ThirdPoints", "s3Dissent", "s3Schedule",
+    "threadsCaption", "pollQuestion", "pollOptionA", "pollOptionB",
 )
 
 def _load_dotenv() -> dict[str, str]:
@@ -170,11 +175,36 @@ def cmd_collect(args: argparse.Namespace) -> None:
         if c in counts:
             counts[c] += 1
 
-    # Track counts (core 80% vs buzz/lifestyle 20%) over last 10 posted + queued items
+    # Track counts & 3-tier counts over recent posted + queued items
     track_counts = {"core": 0, "buzz": 0}
     for row in (posted[-10:] + queued_items):
         t = "buzz" if row.get("track") == "buzz" else "core"
         track_counts[t] += 1
+
+    tier_counts_recent = collected.get("tier_counts_recent") or {"major": 0, "mid": 0, "buzz": 0}
+
+    # Gather recent captions & styles for 5-style rotation and anti-repetition checking
+    recent_captions: list[str] = []
+    recent_styles: list[str] = []
+    arch_dir = ROOT / "drafts" / "archive"
+    if arch_dir.exists():
+        arch_files = sorted(arch_dir.glob("*.json"), key=lambda p: p.stat().st_mtime)
+        for p in arch_files[-8:]:
+            try:
+                meta = json.loads(p.read_text(encoding="utf-8"))
+                cap = str(meta.get("caption") or (meta.get("vs_json") or {}).get("threadsCaption") or "").strip()
+                if cap:
+                    recent_captions.append(cap)
+                st = str(meta.get("caption_style") or (meta.get("vs_json") or {}).get("captionStyle") or "").strip()
+                if st:
+                    recent_styles.append(st)
+            except Exception:
+                continue
+    for row in posted[-5:]:
+        cap = str(row.get("caption") or "").strip()
+        if cap and cap not in recent_captions:
+            recent_captions.append(cap)
+    next_caption_style = pick_next_caption_style(recent_captions, recent_styles)
 
     # Ultra-compact 1-line headline list to minimize Ultra quota tokens
     compact_lines = [
@@ -195,6 +225,10 @@ def cmd_collect(args: argparse.Namespace) -> None:
         "collection_stats": collection_stats,
         "category_counts_recent": counts,
         "track_counts_recent": track_counts,
+        "tier_counts_recent": tier_counts_recent,
+        "tier_target_ratio": "major 3 : mid 4 : buzz 2",
+        "recommended_caption_style": next_caption_style,
+        "recent_captions_sample": recent_captions[-5:],
         "recommended_issues": recommended_issues,
         "recommended_buzz_issues": recommended_buzz_issues,
         "filtered_blocked": filtered_blocked,
@@ -215,6 +249,10 @@ def cmd_collect(args: argparse.Namespace) -> None:
         "collection_stats": collection_stats,
         "category_counts_recent": counts,
         "track_counts_recent": track_counts,
+        "tier_counts_recent": tier_counts_recent,
+        "tier_target_ratio": "major 3 : mid 4 : buzz 2",
+        "recommended_caption_style": next_caption_style,
+        "recent_captions_sample": recent_captions[-5:],
         "recommended_issues": recommended_issues,
         "recommended_buzz_issues": recommended_buzz_issues,
         "filtered_blocked": filtered_blocked,
@@ -287,12 +325,25 @@ def cmd_validate_and_push(args: argparse.Namespace) -> None:
     data["category"] = category
     data["issueCluster"] = issue_cluster
     data["queueType"] = "global" if args.queue == "global" else "general"
-    data["track"] = "buzz" if str(data.get("track", "")).strip().lower() == "buzz" else "core"
+    raw_tier = str(data.get("tier") or "").strip().lower()
+    if raw_tier not in ("major", "mid", "buzz"):
+        raw_tier = "buzz" if str(data.get("track", "")).strip().lower() == "buzz" else "major"
+    data["tier"] = raw_tier
+    data["track"] = "buzz" if raw_tier == "buzz" else "core"
+    try:
+        data["priorityScore"] = round(float(data.get("priorityScore") or 50.0), 1)
+    except (TypeError, ValueError):
+        data["priorityScore"] = 50.0
+    if data.get("captionStyle"):
+        data["captionStyle"] = str(data["captionStyle"]).strip()[:32]
 
-    raw_tag = re.sub(r"[#.&]+", "", str(data.get("threadsTopicTag") or "")).strip()[:30]
-    if raw_tag in POLITICAL_PENALTY_TAGS:
-        raw_tag = "시사이슈"
-    data["threadsTopicTag"] = raw_tag if raw_tag else CATEGORY_TO_TAG.get(category, "시사이슈")
+    routed_tag, _angle = route_active_topic_tag(
+        title=str(data.get("s1Title", "")),
+        summary=f"{data.get('s1Fact', '')} {data.get('threadsCaption', '')}",
+        category=category,
+        raw_tag=str(data.get("threadsTopicTag") or ""),
+    )
+    data["threadsTopicTag"] = routed_tag
     custom_caption = str(data.get("threadsCaption") or "").strip()
     if custom_caption:
         custom_caption = re.sub(r"^\[VS\s*뉴스\]\s*", "", custom_caption).strip()
@@ -303,6 +354,35 @@ def cmd_validate_and_push(args: argparse.Namespace) -> None:
         data["pollOptionA"] = str(data["pollOptionA"]).strip()[:25]
     if data.get("pollOptionB"):
         data["pollOptionB"] = str(data["pollOptionB"]).strip()[:25]
+
+    # 2b. Hard caption policy & anti-repetition validator
+    recent_captions: list[str] = []
+    arch_dir = ROOT / "drafts" / "archive"
+    if arch_dir.exists():
+        for p in sorted(arch_dir.glob("*.json"), key=lambda x: x.stat().st_mtime)[-8:]:
+            try:
+                m = json.loads(p.read_text(encoding="utf-8"))
+                c = str(m.get("caption") or (m.get("vs_json") or {}).get("threadsCaption") or "").strip()
+                if c:
+                    recent_captions.append(c)
+            except Exception:
+                continue
+    hist_path = ROOT / "data" / "posted_history.json"
+    if hist_path.exists():
+        try:
+            for row in (json.loads(hist_path.read_text(encoding="utf-8")).get("posted") or [])[-5:]:
+                c = str(row.get("caption") or "").strip()
+                if c and c not in recent_captions:
+                    recent_captions.append(c)
+        except Exception:
+            pass
+    if not args.skip_caption_check:
+        cap_issues = validate_threads_caption(data.get("threadsCaption", ""), recent_captions=recent_captions)
+        if cap_issues:
+            print("CAPTION_POLICY_REJECTED:", file=sys.stderr)
+            for ci in cap_issues:
+                print(f"  - {ci}", file=sys.stderr)
+            raise SystemExit(5)
 
     # 3. Unified compound/concept-aware external duplicate check (posted, 5d archive, live KV queue)
     if not args.allow_update:
@@ -481,6 +561,11 @@ def cmd_delete_post(args: argparse.Namespace) -> None:
     print(json.dumps(res, ensure_ascii=False, indent=2))
 
 
+def cmd_learn_weights(_args: argparse.Namespace) -> None:
+    res = update_performance_weights()
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Antigravity Ultra local pipeline CLI")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -505,6 +590,7 @@ def main() -> None:
     p_val.add_argument("--queue", choices=["general", "global"], default="general")
     p_val.add_argument("--allow-update", action="store_true")
     p_val.add_argument("--skip-internal-check", action="store_true")
+    p_val.add_argument("--skip-caption-check", action="store_true")
     p_val.add_argument("--no-push", action="store_true")
 
     sub.add_parser("list-published-media")
@@ -518,6 +604,8 @@ def main() -> None:
 
     p_del = sub.add_parser("delete-post")
     p_del.add_argument("--id", required=True)
+
+    sub.add_parser("learn-weights")
 
     args = parser.parse_args()
     if args.cmd == "status":
@@ -538,6 +626,8 @@ def main() -> None:
         cmd_insights(args)
     elif args.cmd == "delete-post":
         cmd_delete_post(args)
+    elif args.cmd == "learn-weights":
+        cmd_learn_weights(args)
 
 
 if __name__ == "__main__":

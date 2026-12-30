@@ -5,10 +5,12 @@ and `summarize_2pass.py` (GitHub Actions Gemini 2-Pass).
 """
 from __future__ import annotations
 
+import math
 import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from insights_learner import load_performance_weights
 from naver_trend import fetch_naver_search_trends, is_trend_api_configured
 
 KST = timezone(timedelta(hours=9))
@@ -105,9 +107,247 @@ NON_VS_CRIME_ACCIDENT_RE = re.compile(
 BUZZ_LIFESTYLE_SIGNALS = (
     "소비자", "직장인", "자영업", "배달", "팁", "키오스크", "갑질", "유튜브",
     "인플루언서", "연예인", "커뮤니티", "세대", "불매", "표절", "리뷰", "구독",
-    "요금", "공연", "팬", "sns", "논란", "갑론을박", "뭇매", "옹호",
+    "요금", "공연", "팬", "팬덤", "sns", "논란", "갑론을박", "뭇매", "옹호",
     "문화", "생활", "트렌드", "방송", "예능", "영화", "게임", "스포츠",
+    "심의", "부적격", "넷플릭스", "웹툰", "블라인드", "더쿠", "에펨코리아", "네이트판",
+    "맘카페", "스레드", "아이돌", "신곡", "드라마", "방송심의",
 )
+
+PROXIMITY_SIGNALS = (
+    "월급", "연봉", "소득세", "과표", "연말정산", "세금", "건강보험", "연금", "실수령",
+    "집값", "전세", "월세", "깡통전세", "경매", "청약", "아파트", "부동산", "대출", "금리", "주담대", "그린벨트", "재건축",
+    "물가", "요금", "배달", "배달비", "구독", "구독료", "가격", "인상", "할인", "소비자", "환불", "수수료", "팁", "키오스크",
+    "직장인", "회사", "출근", "퇴근", "정년", "최저임금", "주4일", "주52", "야근", "채용", "취업", "해고", "노조", "임금", "자영업", "가맹점", "알바",
+    "육아", "출산", "어린이집", "돌봄", "수능", "대학", "입시", "의대", "교육", "학교", "교사", "병원", "진료", "약국", "비대면",
+    "ai", "챗gpt", "클로드", "제미나이", "카카오", "네이버", "유튜브", "넷플릭스", "아이폰", "갤럭시", "개인정보", "해킹", "보안", "상담", "콜센터",
+    "심의", "표절", "불매", "갑질", "세대", "mz", "2030", "직장", "생활", "대중교통", "지하철", "버스", "항공", "여행", "통신비", "전기요금", "가스요금",
+    "rent", "salary", "tax", "price", "fee", "subscription", "consumer", "privacy", "ai", "app", "refund", "layoff", "housing", "tariff",
+)
+
+PURE_PARTY_POLITICS_SIGNALS = (
+    "여야", "민주당", "국민의힘", "조국혁신당", "개혁신당", "원내대표", "최고위", "당대표",
+    "공천", "탄핵", "탄핵심판", "필리버스터", "국정조사", "국정감사", "특검", "본회의", "법사위",
+    "대법원장", "헌재", "비대위", "계파", "당헌", "당규", "선거구", "재보선", "여론조사",
+)
+
+TIER_TARGET_SHARE: dict[str, float] = {
+    "major": 3.0 / 9.0,
+    "mid": 4.0 / 9.0,
+    "buzz": 2.0 / 9.0,
+}
+
+# Semantic Active Topic Tag Router: replace dead generic tags (정치뉴스/시사이슈) with life/domain active tags
+FORBIDDEN_TOPIC_TAGS = {"정치뉴스", "정치", "정당", "국회뉴스", "여야", "시사이슈", "시사"}
+
+ACTIVE_TAG_DOMAINS: dict[str, dict[str, Any]] = {
+    "부동산": {
+        "keywords": ("부동산", "집값", "아파트", "주택", "전세", "월세", "깡통전세", "경매", "청약", "그린벨트", "재건축", "재개발", "토지거래", "지방이전", "공공기관이전", "공공기관", "태릉", "공급", "주담대", "분양", "housing", "rent"),
+        "angle": "집값·주거·지역 상권에 미치는 실제 영향 관점",
+    },
+    "재테크": {
+        "keywords": ("소득세", "과표", "과표구간", "연말정산", "세금", "증세", "감세", "금투세", "상속세", "증여세", "연금", "국민연금", "퇴직연금", "월급", "실수령", "예금", "적금", "절세", "isa", "환급", "tax"),
+        "angle": "내 지갑·세금·노후 자산에 미치는 실질 영향 관점",
+    },
+    "주식": {
+        "keywords": ("코스피", "코스닥", "나스닥", "주식", "증시", "주가", "공매도", "배당", "상장", "유상증자", "ipo", "코인", "비트코인", "가상자산", "업비트", "두나무", "etf", "stock", "crypto"),
+        "angle": "개인 투자자·시장 수급·자산가치 관점",
+    },
+    "경제": {
+        "keywords": ("금리", "한국은행", "한은", "연준", "fed", "환율", "물가", "인플레", "수출", "관세", "무역", "경기", "성장률", "재정", "부채", "공정위", "기업결합", "독과점", "대기업", "tariff", "inflation", "economy", "bank"),
+        "angle": "가계·시장·물가 체감 영향 관점",
+    },
+    "직장인": {
+        "keywords": ("직장인", "연봉", "임금", "최저임금", "정년", "주4일", "주52", "야근", "근로", "노동", "노조", "파업", "채용", "취업", "해고", "구조조정", "퇴직", "육아휴직", "블라인드", "회사", "출근", "layoff", "worker", "strike"),
+        "angle": "직장·일터·근로 조건과 워라밸 체감 관점",
+    },
+    "자영업": {
+        "keywords": ("자영업", "소상공인", "가맹점", "가맹점주", "프랜차이즈", "배달", "배달비", "배달앱", "중개수수료", "키오스크", "팁", "사장님", "폐업", "임대료", "상권", "식당", "카페"),
+        "angle": "자영업자 부담과 소비자 가격 전가 관점",
+    },
+    "AI": {
+        "keywords": ("ai", "인공지능", "챗gpt", "chatgpt", "오픈ai", "openai", "클로드", "claude", "앤트로픽", "anthropic", "제미나이", "gemini", "llm", "딥페이크", "ai비서", "로봇", "자율주행", "생성형", "ai기본법", "에이전트"),
+        "angle": "일상·업무에서 체감하는 AI 편리함 vs 위험·윤리 관점",
+    },
+    "IT": {
+        "keywords": ("빅테크", "구글", "google", "애플", "apple", "메타", "meta", "마이크로소프트", "엔비디아", "nvidia", "테슬라", "삼성", "반도체", "플랫폼", "앱", "해킹", "보안", "개인정보", "유출", "사이버", "카카오", "네이버", "알고리즘", "sns", "api", "privacy", "hack", "tech"),
+        "angle": "디지털 이용자 편의·보안·플랫폼 신뢰 관점",
+    },
+    "교육": {
+        "keywords": ("교육", "수능", "입시", "대학", "의대", "등록금", "교사", "학생", "학부모", "사교육", "학원", "교권", "초등", "중등", "고등", "내신", "장학금", "학교"),
+        "angle": "학생·학부모·현장 교사가 체감하는 공정성·부담 관점",
+    },
+    "육아": {
+        "keywords": ("육아", "출산", "저출산", "신생아", "어린이집", "유치원", "돌봄", "늘봄", "보육", "아동", "부모", "맘카페", "다자녀", "양육"),
+        "angle": "양육 가정의 돌봄 부담과 지원 실효성 관점",
+    },
+    "문화": {
+        "keywords": ("문화", "심의", "방송심의", "부적격", "넷플릭스", "영화", "드라마", "웹툰", "게임", "공연", "콘서트", "표절", "저작권", "전시", "출판", "예능", "방송", "유튜브"),
+        "angle": "창작·표현의 자유와 시청자·이용자 기준 관점",
+    },
+    "연예": {
+        "keywords": ("아이돌", "연예인", "가수", "배우", "컴백", "신곡", "팬덤", "팬", "인플루언서", "유튜버", "소속사", "음원", "시상식", "연예"),
+        "angle": "대중·팬덤의 시선과 업계 관행 갑론을박 관점",
+    },
+    "생활": {
+        "keywords": ("소비자", "구독", "구독료", "요금", "가격인상", "환불", "불매", "갑질", "리뷰", "서비스", "통신비", "전기요금", "가스요금", "지하철", "버스", "대중교통", "항공", "여행", "의료", "병원", "비대면진료", "약국", "건강", "식품", "커뮤니티", "세대"),
+        "angle": "일상에서 바로 겪는 소비자 권리·불편·선택지 관점",
+    },
+    "국제": {
+        "keywords": ("트럼프", "trump", "미국", "중국", "일본", "유럽", "eu", "러시아", "우크라이나", "쿠바", "대만", "이스라엘", "중동", "유엔", "un", "외교", "군사", "공습", "전쟁", "정상회담", "제재", "난민", "이민"),
+        "angle": "글로벌 질서와 한국 경제·안보 파급 관점",
+    },
+    "사회": {
+        "keywords": ("복지", "안전", "범죄", "재판", "판결", "법원", "검찰", "경찰", "환경", "기후", "탄소", "쓰레기", "동물", "인권", "차별", "젠더", "종교", "지역", "인구", "고령화", "다문화"),
+        "angle": "우리 사회의 기준·공정성·제도 균형 관점",
+    },
+    "뉴스": {
+        "keywords": ("탄핵", "탄핵심판", "대법원장", "헌재", "국회", "여야", "민주당", "국민의힘", "대통령", "특검", "공천", "본회의", "필리버스터", "선거", "개헌", "정치"),
+        "angle": "제도·절차의 핵심 쟁점과 독자가 주목할 관전 포인트 중심",
+    },
+}
+
+CATEGORY_DEFAULT_ACTIVE_TAG: dict[str, str] = {
+    "경제·부동산": "경제",
+    "사회·교육·노동": "사회",
+    "IT·생활·국제": "IT",
+    "정치": "뉴스",
+}
+
+CAPTION_STYLES: list[tuple[str, str]] = [
+    ("stat_hook", "구체 숫자나 사실 1문장으로 시작 → 왜 의견이 갈리는지 1~2문장(물음표 없이 담백하게 평서문 마무리)"),
+    ("scene_hook", "독자가 일상·현장에서 겪는 장면 1줄 → 그 지점에서 부딪히는 찬반 핵심 1~2줄"),
+    ("contrast_hook", "'한쪽은 ~, 다른 쪽은 ~' 정면 대비 2문장 → 핵심 쟁점 1줄 압축"),
+    ("news_lead", "건조한 단문 리드 1줄 → 서로 다른 근거·우려 1~2줄(질문 없이 깔끔하게 종료)"),
+    ("question_hook", "짧은 직설 질문 1줄 → 배경 1줄 + 핵심 대립 1줄"),
+]
+
+CAPTION_FORBIDDEN_RE = re.compile(
+    r"(\[VS\s*뉴스\]|옆으로\s*넘겨|어느\s*쪽\s*논리에\s*더\s*공감|좋아요|팔로우|"
+    r"댓글\s*(남겨|달아|로\s*알려)|공유해|리포스트|https?://|(?:^|\s)#\S+)",
+    re.IGNORECASE,
+)
+
+
+def route_active_topic_tag(
+    title: str,
+    summary: str = "",
+    category: str = "",
+    raw_tag: str = "",
+    perf_weights: dict[str, Any] | None = None,
+) -> tuple[str, str]:
+    """Map any issue (including politics/policy) to the closest active non-penalty Korean Threads tag."""
+    title_low = (title or "").lower()
+    summary_low = (summary or "").lower()
+    cleaned_raw = re.sub(r"[#.&]+", "", (raw_tag or "")).strip()
+    if cleaned_raw in FORBIDDEN_TOPIC_TAGS:
+        cleaned_raw = ""
+
+    tag_weights = (perf_weights or {}).get("topic_tag_weights") or {}
+    scores: dict[str, float] = {}
+    for tag, cfg in ACTIVE_TAG_DOMAINS.items():
+        if tag == "뉴스" and (title_low or summary_low):
+            # Keep "뉴스" as low-priority fallback when a life/domain tag matches
+            base_weight = 0.7
+        else:
+            base_weight = 1.0
+        sc = 0.0
+        for kw in cfg["keywords"]:
+            kw_l = kw.lower()
+            if kw_l in title_low:
+                sc += 2.5 * base_weight
+            elif kw_l in summary_low:
+                sc += 1.0 * base_weight
+        if cleaned_raw and cleaned_raw == tag and sc > 0:
+            sc += 1.5
+        if sc > 0:
+            scores[tag] = sc
+
+    # Prefer semantic non-"뉴스" domain tags whenever any domain keyword matched
+    non_news = {t: s for t, s in scores.items() if t != "뉴스" and s >= 2.0}
+    candidates = non_news if non_news else {t: s for t, s in scores.items() if s >= 2.0}
+
+    if not candidates and scores:
+        non_news_any = {t: s for t, s in scores.items() if t != "뉴스"}
+        candidates = non_news_any if non_news_any else scores
+
+    if candidates:
+        # Apply bounded learned performance tie-breaker ONLY among semantically matched tags
+        best_tag = max(
+            candidates.keys(),
+            key=lambda t: candidates[t] + float(tag_weights.get(t, 0.0)) * 0.25,
+        )
+        return best_tag, str(ACTIVE_TAG_DOMAINS[best_tag]["angle"])
+
+    fallback = CATEGORY_DEFAULT_ACTIVE_TAG.get(category, "사회")
+    return fallback, str(ACTIVE_TAG_DOMAINS.get(fallback, {}).get("angle", "독자 체감 관점"))
+
+
+def pick_next_caption_style(
+    recent_captions: list[str],
+    recent_styles: list[str] | None = None,
+) -> dict[str, str]:
+    """Rotate across 5 distinct caption structures so consecutive posts never look templated."""
+    last_two_styles = set((recent_styles or [])[-2:])
+    last_two_caps = [c.strip() for c in recent_captions[-2:] if (c or "").strip()]
+    ends_q_streak = len(last_two_caps) >= 2 and all(c.endswith("?") for c in last_two_caps)
+
+    start_idx = len(recent_captions) % len(CAPTION_STYLES)
+    for offset in range(len(CAPTION_STYLES)):
+        sid, guide = CAPTION_STYLES[(start_idx + offset) % len(CAPTION_STYLES)]
+        if sid in last_two_styles:
+            continue
+        if sid == "question_hook" and ends_q_streak:
+            continue
+        return {"id": sid, "guide": guide}
+
+    sid, guide = CAPTION_STYLES[0]
+    return {"id": sid, "guide": guide}
+
+
+def validate_threads_caption(
+    caption: str,
+    recent_captions: list[str] | None = None,
+) -> list[str]:
+    """Hard validator against boilerplate, engagement bait, URLs/hashtags, and repetitive structures."""
+    text = (caption or "").strip()
+    issues: list[str] = []
+    if not text:
+        return ["캡션이 비어 있습니다."]
+    if len(text) < 60:
+        issues.append(f"캡션이 너무 짧습니다 ({len(text)}자 < 60자).")
+    if len(text) > 360:
+        issues.append(f"캡션이 너무 깁니다 ({len(text)}자 > 360자).")
+
+    m = CAPTION_FORBIDDEN_RE.search(text)
+    if m:
+        issues.append(f"금지 표현/요소 포함: '{m.group(0).strip()}'")
+
+    recents = [r.strip() for r in (recent_captions or []) if (r or "").strip()]
+    compact_cur = re.sub(r"\s+", "", text)
+    bg_cur = char_bigrams(text)
+
+    for prev in recents[-8:]:
+        bg_prev = char_bigrams(prev)
+        sim = jaccard(bg_cur, bg_prev)
+        if sim >= 0.35:
+            issues.append(f"최근 발행 캡션과 문구 유사도가 너무 높습니다 (유사도 {sim:.2f} >= 0.35).")
+            break
+        compact_prev = re.sub(r"\s+", "", prev)
+        if len(compact_cur) >= 12 and len(compact_prev) >= 12 and compact_cur[:12] == compact_prev[:12]:
+            issues.append(f"최근 캡션과 도입부(앞 12자)가 동일합니다: '{compact_cur[:12]}'")
+            break
+
+    for prev in recents[-3:]:
+        compact_prev = re.sub(r"\s+", "", prev)
+        if len(compact_cur) >= 10 and len(compact_prev) >= 10 and compact_cur[-10:] == compact_prev[-10:]:
+            issues.append(f"최근 3건 캡션과 끝맺음(뒤 10자)이 동일합니다: '{compact_cur[-10:]}'")
+            break
+
+    last_two = recents[-2:]
+    if text.endswith("?") and len(last_two) >= 2 and all(p.endswith("?") for p in last_two):
+        issues.append("최근 2건이 모두 질문형('?')으로 끝났습니다. 이번 글은 평서문으로 마무리하세요.")
+
+    return issues
 
 NON_VS_SPECTACLE_RE = re.compile(
     r"(죽여달라|군복\s*입고|빌어먹을|생포되느니|지하벙커|정신\s*나간|깜짝\s*고백|"
@@ -335,17 +575,86 @@ def validate_category_fit(category: str, title: str, issue_cluster: str, summary
     return category
 
 
-def _classify_issue_track(groups: list[str], titles: list[str], summaries: list[str]) -> str:
+def _classify_issue_tier(
+    groups: list[str],
+    titles: list[str],
+    summaries: list[str],
+    outlets_count: int,
+    proximity_hits: int,
+    trend_traffic: int = 0,
+    topic_mode: str = "general",
+) -> str:
+    """Classify issue size into 3 tiers: major (3) : mid (4) : buzz (2)."""
+    if topic_mode == "global":
+        return "major" if outlets_count >= 5 else "mid"
     joined_all = f"{' '.join(titles)} {' '.join(summaries[:5])}".lower()
     policy_hits = sum(1 for kw in VS_POLICY_SIGNALS if kw.lower() in joined_all)
     buzz_hits = sum(1 for kw in BUZZ_LIFESTYLE_SIGNALS if kw.lower() in joined_all)
-    if ("화제/생활" in groups and policy_hits <= 1) or (buzz_hits >= 2 and policy_hits <= 1):
+    has_buzz_group = ("화제/생활" in groups) or ("실시간트렌드" in groups)
+
+    if (has_buzz_group and policy_hits <= 1) or (buzz_hits >= 2 and policy_hits <= 1):
         return "buzz"
-    return "core"
+    if (proximity_hits >= 2 and (outlets_count <= 9 or buzz_hits >= 1)) or (
+        trend_traffic >= 500 and policy_hits <= 2 and outlets_count <= 6
+    ):
+        return "mid"
+    if outlets_count >= 5 or policy_hits >= 3:
+        return "major"
+    return "mid" if proximity_hits >= 1 else "buzz" if buzz_hits >= 1 else "major"
+
+
+def _classify_issue_track(groups: list[str], titles: list[str], summaries: list[str]) -> str:
+    tier = _classify_issue_tier(groups, titles, summaries, outlets_count=3, proximity_hits=0)
+    return "buzz" if tier == "buzz" else "core"
+
+
+def _match_trend_signal(
+    rep_title: str,
+    kw_set: set[str],
+    articles: list[dict[str, Any]],
+    trend_signals: list[dict[str, Any]] | None,
+) -> tuple[int, int, int, bool]:
+    """Return (max_google_traffic, max_hn_score, max_hn_comments, matched_bool)."""
+    max_traffic = max((int(a.get("trend_traffic") or 0) for a in articles), default=0)
+    max_hn_score = max((int(a.get("hn_score") or 0) for a in articles), default=0)
+    max_hn_comments = max((int(a.get("hn_comments") or 0) for a in articles), default=0)
+    matched = max_traffic > 0 or max_hn_score > 0 or max_hn_comments > 0
+
+    if not trend_signals:
+        return max_traffic, max_hn_score, max_hn_comments, matched
+
+    rep_compact = re.sub(r"\s+", "", rep_title.lower())
+    for sig in trend_signals:
+        q = str(sig.get("query") or "").strip()
+        if not q:
+            continue
+        q_low = q.lower()
+        q_compact = re.sub(r"\s+", "", q_low)
+        q_kws = extract_keywords(q)
+        news_titles = " ".join(sig.get("news_titles") or [])
+        nt_kws = extract_keywords(news_titles) if news_titles else set()
+        hit = (
+            (len(q_compact) >= 2 and q_compact in rep_compact)
+            or (len(q_kws) >= 1 and len(q_kws & kw_set) >= min(2, len(q_kws)) and (len(q_kws) >= 2 or len(q_compact) >= 3))
+            or (len(nt_kws & kw_set) >= 2 and jaccard(nt_kws, kw_set) >= 0.22)
+        )
+        if hit:
+            matched = True
+            sig_traffic = int(sig.get("traffic") or 0)
+            sig_hn_s = int(sig.get("hn_score") or 0)
+            sig_hn_c = int(sig.get("hn_comments") or 0)
+            if sig_traffic > max_traffic:
+                max_traffic = sig_traffic
+            if sig_hn_s > max_hn_score:
+                max_hn_score = sig_hn_s
+            if sig_hn_c > max_hn_comments:
+                max_hn_comments = sig_hn_c
+
+    return max_traffic, max_hn_score, max_hn_comments, matched
 
 
 def _score_vs_suitability(titles: list[str], summaries: list[str], track: str = "core") -> tuple[float, list[str]]:
-    """Score 0..30 for how well a cluster fits a Pro/Con (VS) neutral debate card."""
+    """Score 0..25 Debate Heat (clash + policy/buzz stakes minus non-VS penalties)."""
     joined_titles = " ".join(titles)
     joined_all = f"{joined_titles} {' '.join(summaries[:5])}".lower()
     flags: list[str] = []
@@ -354,9 +663,7 @@ def _score_vs_suitability(titles: list[str], summaries: list[str], track: str = 
     clash_hits = sum(1 for kw in VS_CLASH_SIGNALS if kw.lower() in joined_all)
     buzz_hits = sum(1 for kw in BUZZ_LIFESTYLE_SIGNALS if kw.lower() in joined_all)
 
-    score = 8.0 + min(12.0, policy_hits * 2.5) + min(10.0, clash_hits * 2.5)
-    if track == "buzz":
-        score = max(score, 10.0 + min(10.0, buzz_hits * 2.0) + min(10.0, clash_hits * 2.5))
+    score = 6.0 + clash_hits * 3.5 + (policy_hits + buzz_hits) * 1.8
     if policy_hits >= 2 and clash_hits >= 1:
         flags.append("강한 찬반·정책 쟁점")
     elif track == "buzz" and (clash_hits >= 1 or buzz_hits >= 2):
@@ -366,7 +673,7 @@ def _score_vs_suitability(titles: list[str], summaries: list[str], track: str = 
         score -= 10.0
         flags.append("종결/합의 완료성 감점")
     if NON_VS_CRIME_ACCIDENT_RE.search(joined_titles):
-        score -= 11.0
+        score -= 12.0
         flags.append("단순 사건사고 감점")
     if NON_VS_SPECTACLE_RE.search(joined_titles):
         score -= 10.0
@@ -375,11 +682,20 @@ def _score_vs_suitability(titles: list[str], summaries: list[str], track: str = 
         score -= 7.0
         flags.append("단순 시황 감점")
 
-    return max(0.0, min(30.0, round(score, 1))), flags
+    return max(0.0, min(25.0, round(score, 1))), flags
+
+
+def _score_proximity(titles: list[str], summaries: list[str]) -> tuple[float, int]:
+    """Score 0..25 personal/wallet/daily-life proximity ('can I comment on this?')."""
+    joined_all = f"{' '.join(titles[:8])} {' '.join(summaries[:5])}".lower()
+    hits = sum(1 for kw in PROXIMITY_SIGNALS if kw.lower() in joined_all)
+    has_nums = bool(extract_number_tokens(" ".join(titles[:5])))
+    score = 4.0 + hits * 4.0 + (3.0 if has_nums else 0.0)
+    return max(0.0, min(25.0, round(score, 1))), hits
 
 
 def _score_freshness(articles: list[dict[str, Any]], now_dt: datetime) -> float:
-    """Score 0..15 based on the freshest article timestamp in the cluster."""
+    """Score 0..7 based on the freshest article timestamp in the cluster."""
     newest_hours: float | None = None
     for a in articles:
         dt = parse_kst_date(a.get("published_kst", ""))
@@ -388,16 +704,16 @@ def _score_freshness(articles: list[dict[str, Any]], now_dt: datetime) -> float:
             if newest_hours is None or age < newest_hours:
                 newest_hours = age
     if newest_hours is None:
-        return 8.0
-    if newest_hours <= 6.0:
-        return 15.0
-    if newest_hours <= 12.0:
-        return 12.5
-    if newest_hours <= 20.0:
-        return 9.5
-    if newest_hours <= 30.0:
-        return 6.5
-    return 3.5
+        return 4.0
+    if newest_hours <= 4.0:
+        return 7.0
+    if newest_hours <= 8.0:
+        return 5.8
+    if newest_hours <= 16.0:
+        return 4.2
+    if newest_hours <= 24.0:
+        return 2.5
+    return 1.0
 
 
 def _score_evidence(articles: list[dict[str, Any]]) -> float:
@@ -432,13 +748,33 @@ def _compute_category_balance_bonuses(
     max_cnt = max(counts.values()) if counts else 0
     bonuses: dict[str, float] = {}
     for c, cnt in counts.items():
-        # Underrepresented categories get up to +15; exact last category gets -5 cooldown
+        # Category balance bonus 0..5.0; exact last category gets -3.0 cooldown
         gap = max_cnt - cnt
-        bonus = min(15.0, gap * 5.0)
+        bonus = min(5.0, gap * 2.0)
         if c == last_cat and last_cat:
-            bonus -= 5.0
+            bonus -= 3.0
         bonuses[c] = round(bonus, 1)
     return bonuses, counts, last_cat
+
+
+def _compute_tier_balance_bonuses(
+    posted_history: list[dict[str, Any]],
+    queued_items: list[dict[str, Any]],
+) -> tuple[dict[str, float], dict[str, int]]:
+    recent = list(posted_history[-9:]) + list(queued_items)
+    counts = {"major": 0, "mid": 0, "buzz": 0}
+    for row in recent:
+        t = str(row.get("tier") or "").strip().lower()
+        if t not in counts:
+            t = "buzz" if row.get("track") == "buzz" else "major"
+        counts[t] += 1
+    total = max(1, sum(counts.values()))
+    bonuses: dict[str, float] = {}
+    for t, target_share in TIER_TARGET_SHARE.items():
+        actual_share = counts[t] / total
+        deficit = target_share - actual_share
+        bonuses[t] = round(max(-1.0, min(5.0, deficit * 14.0)), 1)
+    return bonuses, counts
 
 
 def _merge_sibling_clusters(clusters: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -496,19 +832,22 @@ def evaluate_and_rank_clusters(
     buzz_top_n: int = 6,
     now_dt: datetime | None = None,
     use_naver_trend: bool = True,
+    trend_signals: list[dict[str, Any]] | None = None,
+    perf_weights: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Full issue-judging pipeline over the RSS pool:
-    1) Clean-title clustering (strips ' - outlet' so Investing.com etc. never poison clusters)
-    2) Pass-2 sibling merge (collapses fragmented sub-angles of the same mega-event)
-    3) 6-axis quantitative scoring (Buzz + VS Suitability + Freshness + Evidence + Balance + Naver 7d Trend)
-    4) Pre-filtering against posted_history / 5d drafts / live queue with status tagging
-    5) Category-balanced candidate slate selection (no single category monopolizes top picks)
+    """Issue Balance v4 issue-judging pipeline:
+    1) Clean-title clustering + Pass-2 sibling merge
+    2) Real-time attention matching (Google Trends KR/US + Hacker News + Naver Data Lab 7d)
+    3) 100-pt v4 scoring: Attention(25) + Proximity(25) + Heat(25) + Log-Spread/Fresh(15) + Balance(10) - Politics + Learned Perf
+    4) 3-tier classification (major 3 : mid 4 : buzz 2) + Semantic Active Topic Tag routing
+    5) Duplicate pre-gate & 3-tier/4-category balanced candidate slate
     """
     now = now_dt or datetime.now(KST)
     posted = list(posted_history or [])
     drafts = list(recent_drafts or [])
     queued = list(queued_items or [])
     trusted = trusted_outlets or set()
+    weights = perf_weights if perf_weights is not None else load_performance_weights()
 
     posted_ids = {r.get("draft_id") for r in posted if r.get("draft_id")}
     unpublished_drafts = [d for d in drafts if d.get("draft_id") not in posted_ids]
@@ -557,24 +896,26 @@ def evaluate_and_rank_clusters(
                 "core_kws": set(kws),
             })
 
-    # Step 2: Merge sibling sub-clusters (e.g., 4 Cuba sub-clusters -> 1 mega-event)
+    # Step 2: Merge sibling sub-clusters
     merged_clusters = _merge_sibling_clusters(raw_clusters)
 
-    # Step 3: Score every cluster on 5 axes & tag dedup status
+    # Step 3: Score every cluster using v4 formula & tag dedup status
     bal_bonuses, cat_counts, last_cat = _compute_category_balance_bonuses(posted, queued)
+    tier_bonuses, tier_counts = _compute_tier_balance_bonuses(posted, queued)
+    cat_perf_w = weights.get("category_weights") or {}
+    tier_perf_w = weights.get("tier_weights") or {}
+    tag_perf_w = weights.get("topic_tag_weights") or {}
     evaluated: list[dict[str, Any]] = []
 
     for cl in merged_clusters:
         outlets = sorted(o for o in cl["outlets"] if o)
-        if len(outlets) < min_outlets:
-            continue
         groups = sorted(g for g in cl["groups"] if g)
 
-        # Pick clearest representative article (prefer trusted direct Korean headline with summary)
         reps = sorted(
             cl["articles"],
             key=lambda a: (
                 1 if a.get("outlet") in trusted else 0,
+                1 if int(a.get("trend_traffic") or 0) > 0 or int(a.get("hn_score") or 0) > 0 else 0,
                 1 if len(a.get("summary", "")) >= 30 else 0,
                 0 if a.get("source", "").startswith("구글") else 1,
                 0 if NON_VS_SPECTACLE_RE.search(a.get("title", "")) else 1,
@@ -583,8 +924,20 @@ def evaluate_and_rank_clusters(
         )
         rep = reps[0]
         rep_title = strip_headline_noise(rep.get("title", ""))
+        titles = [strip_headline_noise(a.get("title", "")) for a in cl["articles"][:10]]
+        summaries = [a.get("summary", "") for a in cl["articles"][:6] if a.get("summary")]
+        joined_titles = " ".join(titles)
+        joined_all = f"{joined_titles} {' '.join(summaries[:5])}".lower()
 
-        # Readable top keywords
+        # Match live external attention signals (Google Trends KR/US & Hacker News)
+        gt_traffic, hn_score, hn_comments, trend_matched = _match_trend_signal(
+            rep_title, cl["core_kws"], cl["articles"], trend_signals
+        )
+        has_strong_signal = (gt_traffic >= 500) or (hn_score >= 120) or (hn_comments >= 70)
+        is_noise_story = bool(NON_VS_CRIME_ACCIDENT_RE.search(rep_title) or NON_VS_SPECTACLE_RE.search(rep_title))
+        if len(outlets) < min_outlets and not (has_strong_signal and not is_noise_story):
+            continue
+
         top_kws: list[str] = []
         for k, _c in sorted(cl["kw_counts"].items(), key=lambda x: x[1], reverse=True)[:5]:
             sf_map = cl["kw_surfaces"].get(k) or {k: 1}
@@ -597,29 +950,96 @@ def evaluate_and_rank_clusters(
             else infer_dominant_category(cl["articles"], rep_title)
         )
 
-        # Axis 1: Cross-outlet buzz (0..30) + cross-leaning bonus (보수+진보 or 해외원문+국내)
-        trusted_cnt = sum(1 for o in outlets if o in trusted) if trusted else len(outlets)
-        cross_bonus = 0.0
-        if "보수" in groups and "진보" in groups:
-            cross_bonus += 5.0
-        if "해외원문" in groups and any(g != "해외원문" for g in groups):
-            cross_bonus += 4.0
-        buzz_score = round(min(30.0, trusted_cnt * 2.6 + len(groups) * 2.2 + cross_bonus), 1)
+        # Component 2: Personal/Daily-life Proximity (0..25)
+        proximity_score, proximity_hits = _score_proximity(titles, summaries)
 
-        # Axis 2: Track classification (core 80% vs buzz/lifestyle 20%) & VS Suitability (0..30)
-        titles = [strip_headline_noise(a.get("title", "")) for a in cl["articles"][:10]]
-        summaries = [a.get("summary", "") for a in cl["articles"][:6] if a.get("summary")]
-        track = "core" if topic_mode == "global" else _classify_issue_track(groups, titles, summaries)
-        vs_score, vs_flags = _score_vs_suitability(titles, summaries, track=track)
+        # 3-tier classification (major 3 : mid 4 : buzz 2)
+        tier = _classify_issue_tier(
+            groups,
+            titles,
+            summaries,
+            outlets_count=len(outlets),
+            proximity_hits=proximity_hits,
+            trend_traffic=gt_traffic,
+            topic_mode=topic_mode,
+        )
+        track = "buzz" if tier == "buzz" else "core"
 
-        # Axis 3 & 4: Freshness (0..15) + Evidence (0..10)
-        freshness_score = _score_freshness(cl["articles"], now)
-        evidence_score = _score_evidence(cl["articles"])
+        # Component 1: Real-time mass attention base (Google Trends + HN; Naver added below in Python)
+        gt_pts = 0.0
+        if gt_traffic >= 20000:
+            gt_pts = 16.0
+        elif gt_traffic >= 5000:
+            gt_pts = 13.0
+        elif gt_traffic >= 1000:
+            gt_pts = 10.0
+        elif gt_traffic >= 200:
+            gt_pts = 7.0
+        hn_pts = 0.0
+        if topic_mode == "global" and (hn_score >= 300 or hn_comments >= 150):
+            hn_pts = 12.0
+        elif topic_mode == "global" and (hn_score >= 120 or hn_comments >= 70):
+            hn_pts = 8.0
+        attention_base = min(25.0, gt_pts + hn_pts)
 
-        # Axis 5: Category balance bonus (0..15, general mode only)
-        balance_bonus = bal_bonuses.get(category, 0.0) if topic_mode == "general" else 0.0
+        # Component 3: Debate Heat (0..25)
+        heat_score, vs_flags = _score_vs_suitability(titles, summaries, track=track)
 
-        total_score = round(buzz_score + vs_score + freshness_score + evidence_score + balance_bonus, 1)
+        # Component 4: Log-compressed media spread (0..8) + freshness (0..7) = 0..15 (NO political bonus!)
+        spread_pts = min(8.0, math.log2(len(outlets) + 1) * 2.3 + (1.2 if len(groups) >= 2 else 0.0))
+        fresh_pts = _score_freshness(cl["articles"], now)
+        spread_fresh_score = round(min(15.0, spread_pts + fresh_pts), 1)
+
+        # Component 5: Portfolio balance (category 0..5 + tier 0..5 = 0..10)
+        balance_bonus = round(
+            max(-2.0, min(10.0, bal_bonuses.get(category, 0.0) + tier_bonuses.get(tier, 0.0))),
+            1,
+        ) if topic_mode == "general" else 0.0
+
+        # Component 6: Pure party-politics penalty (-12..0)
+        pure_party_hits = sum(1 for kw in PURE_PARTY_POLITICS_SIGNALS if kw.lower() in joined_all)
+        milestone_flag = has_milestone_hint(" ".join(titles[:5]))
+        political_penalty = 0.0
+        if proximity_hits < 2:
+            if pure_party_hits >= 2 and proximity_hits == 0:
+                political_penalty = -4.0 if milestone_flag else -12.0
+                vs_flags.append("순수정쟁 감점(전환점 완화)" if milestone_flag else "순수정쟁 감점")
+            elif category == "정치" and proximity_hits == 0:
+                political_penalty = -7.0
+                vs_flags.append("정치 노출억제 감점")
+
+        # Semantic active topic tag routing (never dead 정치뉴스/시사이슈)
+        rec_tag, tag_angle = route_active_topic_tag(
+            rep_title,
+            summary=" ".join(summaries[:2]),
+            category=category,
+            perf_weights=weights,
+        )
+
+        # Component 7: Closed-loop Insights performance adjustment (-6..+8)
+        perf_adj = round(
+            max(
+                -6.0,
+                min(
+                    8.0,
+                    float(cat_perf_w.get(category, 0.0)) * 0.4
+                    + float(tier_perf_w.get(tier, 0.0)) * 0.3
+                    + float(tag_perf_w.get(rec_tag, 0.0)) * 0.3,
+                ),
+            ),
+            2,
+        )
+
+        total_score = round(
+            attention_base
+            + proximity_score
+            + heat_score
+            + spread_fresh_score
+            + balance_bonus
+            + political_penalty
+            + perf_adj,
+            1,
+        )
 
         # External duplicate pre-gate check
         kw_str = " ".join(top_kws)
@@ -635,8 +1055,7 @@ def evaluate_and_rank_clusters(
             if hist_match:
                 prev_dt = parse_kst_date(hist_match.get("date", ""))
                 hours_since = (now - prev_dt).total_seconds() / 3600.0 if prev_dt else 999.0
-                milestone = has_milestone_hint(" ".join(titles[:5]))
-                if hours_since < HARD_COOLDOWN_HOURS and not milestone:
+                if hours_since < HARD_COOLDOWN_HOURS and not milestone_flag:
                     dedup_status = "blocked"
                     dedup_note = (
                         f"48h 기발행 중복({hours_since:.0f}h전): "
@@ -652,14 +1071,20 @@ def evaluate_and_rank_clusters(
         evaluated.append({
             "topic": rep_title,
             "category": category,
+            "tier": tier,
             "track": track,
+            "recommended_topic_tag": rec_tag,
+            "tag_angle_hint": tag_angle,
+            "google_trend_matched": bool(gt_traffic > 0 or (trend_matched and hn_score == 0)),
             "score": total_score,
             "score_detail": {
-                "buzz": buzz_score,
-                "vs": vs_score,
-                "freshness": freshness_score,
-                "evidence": evidence_score,
+                "attention": round(attention_base, 1),
+                "proximity": proximity_score,
+                "heat": heat_score,
+                "spread_fresh": spread_fresh_score,
                 "balance": balance_bonus,
+                "political_penalty": political_penalty,
+                "perf_adj": perf_adj,
             },
             "vs_flags": vs_flags,
             "dedup_status": dedup_status,
@@ -680,65 +1105,62 @@ def evaluate_and_rank_clusters(
     update_pool.sort(key=lambda c: c["score"], reverse=True)
     blocked_pool.sort(key=lambda c: c["outlets_count"], reverse=True)
 
-    # Axis 6: NAVER API HUB Data Lab 7-day Search Trend numeric weight (0..12 pts)
-    # Strictly Python-side ranking weight only: NEVER expose raw/derived Naver API fields to LLM prompts.
+    # NAVER API HUB Data Lab 7-day Search Trend numeric weight (0..12 pts)
+    # Strictly Python-side opaque addition to `attention`: NEVER expose raw/derived Naver API fields to LLMs.
     trend_api_enabled = bool(use_naver_trend and is_trend_api_configured())
     trend_scored_count = 0
     if trend_api_enabled:
-        core_targets = [c for c in (fresh_pool + update_pool) if c.get("track") != "buzz"][:10]
-        buzz_targets = [c for c in (fresh_pool + update_pool) if c.get("track") == "buzz"][:4]
-        trend_targets = core_targets + buzz_targets
-        trend_map = fetch_naver_search_trends(trend_targets, days=7, max_candidates=14)
+        active_pool = fresh_pool + update_pool
+        major_t = [c for c in active_pool if c.get("tier") == "major"][:8]
+        mid_t = [c for c in active_pool if c.get("tier") == "mid"][:7]
+        buzz_t = [c for c in active_pool if c.get("tier") == "buzz"][:5]
+        trend_targets = major_t + mid_t + buzz_t
+        trend_map = fetch_naver_search_trends(trend_targets, days=7, max_candidates=20)
         for cand in trend_targets:
             tinfo = trend_map.get(cand["topic"])
             if not tinfo:
                 continue
             t_score = float(tinfo.get("trend_score") or 0.0)
-            cand["score"] = round(cand["score"] + t_score, 1)
+            old_att = float(cand["score_detail"]["attention"])
+            new_att = round(min(25.0, old_att + t_score), 1)
+            delta = round(new_att - old_att, 1)
+            cand["score_detail"]["attention"] = new_att
+            cand["score"] = round(cand["score"] + delta, 1)
             trend_scored_count += 1
         fresh_pool.sort(key=lambda c: c["score"], reverse=True)
         update_pool.sort(key=lambda c: c["score"], reverse=True)
 
-    # Step 5: Build balanced candidate slate (core 80% + separate buzz/lifestyle 20% pool)
-    fresh_core = [c for c in fresh_pool if c.get("track") != "buzz"]
-    fresh_buzz = [c for c in fresh_pool if c.get("track") == "buzz"]
+    # Step 5: Build 3-tier & 4-category balanced candidate slate (major 3 : mid 4 : buzz 2)
+    fresh_major = [c for c in fresh_pool if c.get("tier") == "major"]
+    fresh_mid = [c for c in fresh_pool if c.get("tier") == "mid"]
+    fresh_buzz = [c for c in fresh_pool if c.get("tier") == "buzz"]
     recommended_buzz: list[dict[str, Any]] = fresh_buzz[:buzz_top_n]
     recommended: list[dict[str, Any]] = []
     if topic_mode == "general":
-        # Guarantee up to 4 top fresh candidates per category so no single field crowds out others
-        by_cat: dict[str, list[dict[str, Any]]] = {c: [] for c in CATEGORIES}
-        for cand in (fresh_core if len(fresh_core) >= 8 else fresh_pool):
-            by_cat[cand["category"]].append(cand)
-
         used_topics: set[str] = set()
-        # Round-robin across categories ordered by balance need (most underrepresented first!)
-        cat_order = sorted(CATEGORIES, key=lambda c: bal_bonuses.get(c, 0.0), reverse=True)
-        for slot_idx in range(4):
-            for cat in cat_order:
-                if slot_idx < len(by_cat[cat]):
-                    item = by_cat[cat][slot_idx]
-                    recommended.append(item)
-                    used_topics.add(item["topic"])
-                    if len(recommended) >= top_n:
-                        break
+        # Interleave across tiers matching 3:4:2 ratio (mid, major, buzz, mid, major, mid, buzz, major, mid...)
+        tier_order = ["mid", "major", "buzz", "mid", "major", "mid", "buzz", "major", "mid"]
+        tier_buckets = {"major": list(fresh_major), "mid": list(fresh_mid), "buzz": list(fresh_buzz)}
+        cat_seen: dict[str, int] = {c: 0 for c in CATEGORIES}
+        # First pass: target tier order with gentle category spread
+        for target_tier in tier_order:
+            bucket = [x for x in tier_buckets[target_tier] if x["topic"] not in used_topics]
+            if not bucket:
+                continue
+            pick = min(bucket[:5], key=lambda x: (cat_seen.get(x["category"], 0), -x["score"]))
+            recommended.append(pick)
+            used_topics.add(pick["topic"])
+            cat_seen[pick["category"]] = cat_seen.get(pick["category"], 0) + 1
             if len(recommended) >= top_n:
                 break
-
-        # Backfill remaining slots with highest-scoring fresh issues, then update candidates
-        for cand in fresh_core + fresh_pool:
-            if len(recommended) >= top_n:
-                break
-            if cand["topic"] not in used_topics:
-                recommended.append(cand)
-                used_topics.add(cand["topic"])
-        for cand in update_pool:
+        # Second pass: backfill remaining slots up to top_n with highest-scoring fresh then update issues
+        for cand in fresh_pool + update_pool:
             if len(recommended) >= top_n:
                 break
             if cand["topic"] not in used_topics:
                 recommended.append(cand)
                 used_topics.add(cand["topic"])
     else:
-        # Global mode: top fresh issues first, then material update candidates
         recommended = (fresh_pool + update_pool)[:top_n]
 
     return {
@@ -748,15 +1170,18 @@ def evaluate_and_rank_clusters(
             {
                 "topic": b["topic"],
                 "category": b["category"],
+                "tier": b["tier"],
                 "outlets_count": b["outlets_count"],
                 "reason": b["dedup_note"],
             }
             for b in blocked_pool[:6]
         ],
         "category_counts_recent": cat_counts,
+        "tier_counts_recent": tier_counts,
         "last_category": last_cat,
         "trend_api_enabled": trend_api_enabled,
         "trend_scored_count": trend_scored_count,
+        "perf_weights_sample_size": int(weights.get("sample_size") or 0),
     }
 
 

@@ -20,11 +20,22 @@ def _raise_with_detail(resp: requests.Response, context: str) -> None:
         raise RuntimeError(f"Threads API {context} failed ({resp.status_code}): {resp.text[:500]}")
 
 
-def _sanitize_topic_tag(tag: str) -> str:
-    cleaned = re.sub(r"[#.&]+", "", (tag or "")).strip()
-    if cleaned in POLITICAL_PENALTY_TAGS:
-        cleaned = "시사이슈"
-    return cleaned[:50].strip()
+def _sanitize_topic_tag(tag: str, title: str = "", summary: str = "", category: str = "") -> str:
+    try:
+        from issue_selector import route_active_topic_tag
+
+        routed, _angle = route_active_topic_tag(
+            title=title or summary[:120],
+            summary=summary,
+            category=category,
+            raw_tag=tag,
+        )
+        return routed[:50].strip()
+    except Exception:
+        cleaned = re.sub(r"[#.&]+", "", (tag or "")).strip()
+        if cleaned in POLITICAL_PENALTY_TAGS or cleaned in ("시사이슈", "시사"):
+            cleaned = "뉴스"
+        return cleaned[:50].strip()
 
 
 def _compact_text(val: Any) -> str:
@@ -202,7 +213,7 @@ def publish_carousel(
     }
     if reply_control:
         carousel_payload["reply_control"] = reply_control
-    clean_tag = _sanitize_topic_tag(topic_tag)
+    clean_tag = _sanitize_topic_tag(topic_tag, title=caption[:120], summary=caption)
     if clean_tag:
         carousel_payload["topic_tag"] = clean_tag
 

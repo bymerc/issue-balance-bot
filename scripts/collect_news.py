@@ -118,6 +118,31 @@ RSS_FEEDS: list[tuple[str, str, str, str]] = [
     ("조선일보-문화", "화제/생활", "IT·생활·국제", "https://www.chosun.com/arc/outboundfeeds/rss/category/culture-life/?outputType=xml"),
     ("한겨레-문화", "화제/생활", "사회·교육·노동", "https://www.hani.co.kr/rss/culture/"),
     ("한국경제-생활", "화제/생활", "사회·교육·노동", "https://www.hankyung.com/feed/life"),
+    # 6) 커뮤니티 발화 · 지갑물가 · 문화심의 논란 전용 피드 (3개 추가 → 총 65개)
+    (
+        "구글검색-커뮤니티발화",
+        "화제/생활",
+        "사회·교육·노동",
+        "https://news.google.com/rss/search?q="
+        + urllib.parse.quote("(블라인드 OR 더쿠 OR 에펨코리아 OR 네이트판 OR 맘카페 OR 스레드) (논란 OR 갑론을박 OR 화제 OR 공분) when:2d")
+        + "&hl=ko&gl=KR&ceid=KR:ko",
+    ),
+    (
+        "구글검색-지갑물가생활",
+        "화제/생활",
+        "경제·부동산",
+        "https://news.google.com/rss/search?q="
+        + urllib.parse.quote("(배달비 OR 구독료 OR 가격인상 OR 전세 OR 월세 OR 청약 OR 연말정산 OR 최저임금 OR 주4일제) (논란 OR 반발 OR 부담 OR 개편) when:2d")
+        + "&hl=ko&gl=KR&ceid=KR:ko",
+    ),
+    (
+        "구글검색-문화심의팬덤",
+        "화제/생활",
+        "IT·생활·국제",
+        "https://news.google.com/rss/search?q="
+        + urllib.parse.quote("(방송심의 OR 부적격 OR 표절 OR 불매 OR 팬덤 OR 넷플릭스 OR 웹툰 OR 게임) (논란 OR 갑론을박 OR 반발) when:2d")
+        + "&hl=ko&gl=KR&ceid=KR:ko",
+    ),
 ]
 
 # Dedicated global / US-Europe / Big-Tech / international economy feeds for overnight slots (32 feeds)
@@ -523,6 +548,154 @@ def build_trending_clusters(
     return ranked["recommended_issues"]
 
 
+SPORTS_SCORE_RE = re.compile(r"\s대\s|\bvs\.?\b", re.IGNORECASE)
+
+
+def _parse_approx_traffic(raw: str) -> int:
+    digits = re.sub(r"[^0-9]", "", raw or "")
+    try:
+        return int(digits) if digits else 0
+    except ValueError:
+        return 0
+
+
+def fetch_google_trends_rss(geo: str = "KR", max_items: int = 15) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Fetch real-time Google Trends RSS (`KR` or `US`) into (trend_signals, trend_articles)."""
+    url = f"https://trends.google.com/trending/rss?geo={geo}"
+    try:
+        resp = requests.get(url, headers=HEADERS, timeout=8)
+        if not resp.ok:
+            return [], []
+        root = ET.fromstring(resp.content)
+    except Exception:
+        return [], []
+
+    signals: list[dict[str, Any]] = []
+    articles: list[dict[str, Any]] = []
+    cat_default = "IT·생활·국제" if geo.upper() == "US" else "사회·교육·노동"
+    now_str = datetime.now(KST).strftime("%Y-%m-%d %H:%M")
+
+    for item in root.findall(".//item")[:max_items]:
+        query = (item.findtext("title") or "").strip()
+        if not query or SPORTS_SCORE_RE.search(query):
+            continue
+        traffic = 0
+        pub_raw = (item.findtext("pubDate") or "").strip()
+        pub_kst = now_str
+        if pub_raw:
+            try:
+                pub_kst = parsedate_to_datetime(pub_raw).astimezone(KST).strftime("%Y-%m-%d %H:%M")
+            except Exception:
+                pub_kst = now_str
+        news_titles: list[str] = []
+        for ch in item:
+            if ch.tag.endswith("approx_traffic"):
+                traffic = _parse_approx_traffic(ch.text or "")
+            elif ch.tag.endswith("news_item"):
+                nt = ""
+                nu = ""
+                ns = ""
+                for sub in ch:
+                    if sub.tag.endswith("news_item_title"):
+                        nt = _clean_html(sub.text or "")
+                    elif sub.tag.endswith("news_item_url"):
+                        nu = (sub.text or "").strip()
+                    elif sub.tag.endswith("news_item_source"):
+                        ns = (sub.text or "").strip()
+                if not nt or NOISE_TITLE_RE.search(nt) or SPORTS_SCORE_RE.search(nt):
+                    continue
+                news_titles.append(nt)
+                outlet = ns or _extract_outlet(f"GoogleTrends-{geo}", nt, url=nu)
+                articles.append({
+                    "source": f"GoogleTrends-{geo}",
+                    "outlet": outlet,
+                    "group": "실시간트렌드",
+                    "category": cat_default,
+                    "title": nt,
+                    "summary": "",
+                    "link": nu,
+                    "published_kst": pub_kst,
+                    "trend_traffic": traffic,
+                })
+        if query:
+            signals.append({
+                "source": f"GoogleTrends-{geo}",
+                "query": query,
+                "traffic": traffic,
+                "news_titles": news_titles[:3],
+            })
+    return signals, articles
+
+
+def fetch_hackernews_signals(max_items: int = 20) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Fetch top Hacker News discussions (global tech engagement proxy)."""
+    try:
+        top_resp = requests.get(
+            "https://hacker-news.firebaseio.com/v0/topstories.json",
+            headers=HEADERS,
+            timeout=5,
+        )
+        if not top_resp.ok:
+            return [], []
+        ids = (top_resp.json() or [])[:max_items]
+    except Exception:
+        return [], []
+
+    def _fetch_item(item_id: int) -> dict[str, Any] | None:
+        try:
+            r = requests.get(
+                f"https://hacker-news.firebaseio.com/v0/item/{item_id}.json",
+                headers=HEADERS,
+                timeout=5,
+            )
+            if not r.ok:
+                return None
+            return r.json()
+        except Exception:
+            return None
+
+    signals: list[dict[str, Any]] = []
+    articles: list[dict[str, Any]] = []
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        for obj in pool.map(_fetch_item, ids):
+            if not isinstance(obj, dict):
+                continue
+            title = (obj.get("title") or "").strip()
+            url = (obj.get("url") or "").strip()
+            score = int(obj.get("score") or 0)
+            comments = int(obj.get("descendants") or 0)
+            if not title or not url or not url.startswith("http"):
+                continue
+            if score < 120 and comments < 70:
+                continue
+            ts = obj.get("time")
+            pub_kst = (
+                datetime.fromtimestamp(int(ts), tz=timezone.utc).astimezone(KST).strftime("%Y-%m-%d %H:%M")
+                if ts
+                else datetime.now(KST).strftime("%Y-%m-%d %H:%M")
+            )
+            signals.append({
+                "source": "HackerNews",
+                "query": title,
+                "hn_score": score,
+                "hn_comments": comments,
+                "news_titles": [title],
+            })
+            articles.append({
+                "source": "HackerNews",
+                "outlet": _extract_outlet("HackerNews", title, url=url) or "HackerNews",
+                "group": "해외원문",
+                "category": "IT·생활·국제",
+                "title": title,
+                "summary": "",
+                "link": url,
+                "published_kst": pub_kst,
+                "hn_score": score,
+                "hn_comments": comments,
+            })
+    return signals, articles
+
+
 def collect_articles_with_pool(
     max_per_feed: int = 8,
     lookback_hours: int = 30,
@@ -532,14 +705,22 @@ def collect_articles_with_pool(
     recent_drafts: list[dict[str, Any]] | None = None,
     queued_items: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Collect balanced articles + full multi-outlet pool (for Stage-2 reuse) + 5-axis ranked issues."""
+    """Collect balanced articles + real-time Google Trends / HN + full multi-outlet pool + v4 ranked issues."""
     feeds = GLOBAL_RSS_FEEDS if topic_mode == "global" else RSS_FEEDS
     cutoff = datetime.now(KST) - timedelta(hours=lookback_hours)
     per_feed_top: dict[tuple[str, str], list[dict[str, Any]]] = {}
     per_feed_full: dict[tuple[str, str], list[dict[str, Any]]] = {}
     feeds_ok = 0
 
-    with ThreadPoolExecutor(max_workers=16) as pool:
+    trend_signals: list[dict[str, Any]] = []
+    trend_articles: list[dict[str, Any]] = []
+    hn_signals: list[dict[str, Any]] = []
+    hn_articles: list[dict[str, Any]] = []
+
+    with ThreadPoolExecutor(max_workers=18) as pool:
+        gt_geo = "US" if topic_mode == "global" else "KR"
+        gt_fut = pool.submit(fetch_google_trends_rss, gt_geo, 15)
+        hn_fut = pool.submit(fetch_hackernews_signals, 20) if topic_mode == "global" else None
         futures = {
             pool.submit(_fetch_single_feed, name, group, cat, url, max_per_feed, cutoff): (cat, name)
             for name, group, cat, url in feeds
@@ -555,18 +736,44 @@ def collect_articles_with_pool(
             except Exception:
                 per_feed_top[key] = []
                 per_feed_full[key] = []
+        try:
+            trend_signals, trend_articles = gt_fut.result()
+        except Exception:
+            trend_signals, trend_articles = [], []
+        if hn_fut is not None:
+            try:
+                hn_signals, hn_articles = hn_fut.result()
+            except Exception:
+                hn_signals, hn_articles = [], []
 
-    # Build deduplicated full_pool across all fetched feeds (for Stage-2 & clustering)
+    # Build deduplicated full_pool across all fetched feeds + real-time trend articles
     full_pool: list[dict[str, Any]] = []
-    seen_full: set[str] = set()
+    full_by_norm: dict[str, dict[str, Any]] = {}
     all_raw_lists = [per_feed_full.get((cat, name), []) for name, _g, cat, _u in feeds]
     for item in _round_robin(all_raw_lists):
         norm = _normalize_title(item["title"])
-        if not norm or norm in seen_full:
+        if not norm or norm in full_by_norm:
             continue
-        seen_full.add(norm)
+        full_by_norm[norm] = item
         full_pool.append(item)
 
+    for extra_art in trend_articles + hn_articles:
+        norm = _normalize_title(extra_art.get("title", ""))
+        if not norm:
+            continue
+        if norm in full_by_norm:
+            existing = full_by_norm[norm]
+            if int(extra_art.get("trend_traffic") or 0) > int(existing.get("trend_traffic") or 0):
+                existing["trend_traffic"] = extra_art["trend_traffic"]
+            if int(extra_art.get("hn_score") or 0) > int(existing.get("hn_score") or 0):
+                existing["hn_score"] = extra_art["hn_score"]
+            if int(extra_art.get("hn_comments") or 0) > int(existing.get("hn_comments") or 0):
+                existing["hn_comments"] = extra_art["hn_comments"]
+        else:
+            full_by_norm[norm] = extra_art
+            full_pool.append(extra_art)
+
+    all_signals = trend_signals + hn_signals
     ranking = evaluate_and_rank_clusters(
         articles=full_pool,
         posted_history=posted_history,
@@ -577,6 +784,7 @@ def collect_articles_with_pool(
         min_outlets=2,
         top_n=18,
         buzz_top_n=6,
+        trend_signals=all_signals,
     )
     recommended_issues = ranking["recommended_issues"]
     recommended_buzz_issues = ranking.get("recommended_buzz_issues", [])
@@ -653,8 +861,11 @@ def collect_articles_with_pool(
         "recommended_issue_count": len(recommended_issues),
         "recommended_buzz_count": len(recommended_buzz_issues),
         "filtered_blocked_count": len(filtered_blocked),
+        "google_trends_items": len(trend_signals),
+        "hn_signals_items": len(hn_signals),
         "naver_trend_enabled": bool(ranking.get("trend_api_enabled", False)),
         "naver_trend_scored": int(ranking.get("trend_scored_count", 0)),
+        "perf_weights_sample_size": int(ranking.get("perf_weights_sample_size", 0)),
     }
     return {
         "articles": selected,
@@ -663,6 +874,8 @@ def collect_articles_with_pool(
         "recommended_buzz_issues": recommended_buzz_issues,
         "trending_clusters": recommended_issues,
         "filtered_blocked": filtered_blocked,
+        "tier_counts_recent": ranking.get("tier_counts_recent", {"major": 0, "mid": 0, "buzz": 0}),
+        "perf_weights_sample_size": int(ranking.get("perf_weights_sample_size", 0)),
         "stats": stats,
     }
 
