@@ -117,9 +117,9 @@
 - **적용 방안 (`scripts/collect_news.py`, `scripts/agent_pipeline.py`, `scripts/summarize_2pass.py`, `scripts/run_pipeline.py`)**:
   1. **파싱·매핑 정상화 & 소스 확장**:
      - `content:encoded` 폴백, `dc:date`/ISO-8601/한국식 날짜 파싱, `html.unescape`, RSS `<source>` 기반 언론사 추출 적용.
-     - 일반 RSS 36개(JTBC 정치/경제/사회, SBS 사회 `03`/국제 `07`, 한국경제 부동산, 블로터, 전자신문, 한겨레 과학IT/국제 등)로 재정비, 홍보·지자체 브리프 노이즈 필터 대폭 강화.
-  2. **글로벌 영문 1차 피드 연동 (21개 글로벌 피드)**:
-     - 한국어 글로벌/빅테크 매체 + 괄호 보정 검색 쿼리 + 영문 1차 피드(**BBC World/Business/Tech, CNBC World/Tech, TechCrunch, TheVerge, Reuters**)를 `한국어 2 : 해외원문 1` 비율로 균형 배치.
+     - 일반 RSS **52개**(연합뉴스·뉴시스·SBS·JTBC·동아·조선·국민·세계·한겨레·경향·오마이·미디어오늘·매일경제·한국경제·이데일리·머니투데이·블로터·전자신문·AI타임스·아이뉴스24 등 성향·분야 균형 확장), 홍보·날씨·지자체 브리프 노이즈 필터 강화.
+  2. **글로벌 영문 1차 피드 연동 (32개 글로벌 피드)**:
+     - 한국어 글로벌/AI/경제 매체(16) + 괄호 보정 검색 쿼리 + 영문 1차 피드(16: **BBC, The Guardian, NPR, CNBC, TechCrunch, TheVerge, ArsTechnica, France24, Al Jazeera, Reuters**)를 `한국어 2 : 해외원문 1` 비율로 균형 배치. *(네이버 API는 2026.10 시행 NAVER API HUB 약관상 'AI 입력·가공 금지' 조항에 저촉되어 의도적으로 미연동)*
   3. **1차 전체 풀 재활용 + 2단계 본문 리드 스니펫 추출 + 신뢰 매체 우선 정렬**:
      - 1차에서 받아온 전체 RSS 풀(1,000+건)을 번들에 보존해 2단계에서 추가 네트워크 비용 없이 재검색.
      - 2단계 선정 기사 중 직접 URL(최대 8건)에 대해 본문 리드 문단(최대 700자)을 병렬 추출해 팩트·수치 밀도 강화, 저신뢰 어그리게이터 필터링.

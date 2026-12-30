@@ -27,30 +27,37 @@ HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; IssueBalanceBot/1.0)"}
 
 CATEGORIES = ("정치", "경제·부동산", "사회·교육·노동", "IT·생활·국제")
 
-# Verified live Korean RSS feeds balanced across 4 categories & editorial leanings:
+# Verified live Korean RSS feeds balanced across 4 categories & editorial leanings (50 feeds):
 # (source_name, outlet_group, category, url)
 RSS_FEEDS: list[tuple[str, str, str, str]] = [
-    # 1) 정치 (종합/통신/방송/보수/진보 균형)
+    # 1) 정치 (종합 1 / 통신·방송 4 / 보수·중도보수 3 / 진보·중도진보 3 = 11)
     ("구글뉴스-정치", "종합", "정치", "https://news.google.com/rss/headlines/section/topic/POLITICS?hl=ko&gl=KR&ceid=KR:ko"),
     ("연합뉴스-정치", "통신/방송", "정치", "https://www.yna.co.kr/rss/politics.xml"),
+    ("뉴시스-정치", "통신/방송", "정치", "https://www.newsis.com/RSS/politics.xml"),
     ("SBS-정치", "통신/방송", "정치", "https://news.sbs.co.kr/news/SectionRssFeed.do?sectionId=01&plink=RSSREADER"),
     ("JTBC-정치", "통신/방송", "정치", "https://news-ex.jtbc.co.kr/v1/get/rss/section/10"),
     ("동아일보-정치", "보수", "정치", "https://rss.donga.com/politics.xml"),
     ("조선일보-정치", "보수", "정치", "https://www.chosun.com/arc/outboundfeeds/rss/category/politics/?outputType=xml"),
+    ("국민일보-정치", "보수", "정치", "https://www.kmib.co.kr/rss/data/kmibPolRss.xml"),
     ("한겨레-정치", "진보", "정치", "https://www.hani.co.kr/rss/politics/"),
     ("경향신문-정치", "진보", "정치", "https://www.khan.co.kr/rss/rssdata/politic_news.xml"),
-    # 2) 경제·부동산 (종합/통신/방송/경제·부동산/보수/진보 균형)
+    ("오마이뉴스-정치", "진보", "정치", "https://rss.ohmynews.com/rss/politics.xml"),
+    # 2) 경제·부동산 (종합 1 / 통신·방송 3 / 경제·부동산 전문 6 / 보수 2 / 진보 2 = 14)
     ("구글뉴스-경제", "종합", "경제·부동산", "https://news.google.com/rss/headlines/section/topic/BUSINESS?hl=ko&gl=KR&ceid=KR:ko"),
     ("연합뉴스-경제", "통신/방송", "경제·부동산", "https://www.yna.co.kr/rss/economy.xml"),
+    ("뉴시스-경제", "통신/방송", "경제·부동산", "https://www.newsis.com/RSS/economy.xml"),
     ("JTBC-경제", "통신/방송", "경제·부동산", "https://news-ex.jtbc.co.kr/v1/get/rss/section/20"),
     ("매일경제-경제", "경제/IT", "경제·부동산", "https://www.mk.co.kr/rss/30100041/"),
     ("한국경제-경제", "경제/IT", "경제·부동산", "https://www.hankyung.com/feed/economy"),
     ("한국경제-부동산", "경제/IT", "경제·부동산", "https://www.hankyung.com/feed/realestate"),
+    ("이데일리-경제", "경제/IT", "경제·부동산", "https://rss.edaily.co.kr/economy_news.xml"),
+    ("이데일리-부동산", "경제/IT", "경제·부동산", "https://rss.edaily.co.kr/realestate_news.xml"),
+    ("머니투데이-경제", "경제/IT", "경제·부동산", "https://rss.mt.co.kr/mt_news.xml"),
     ("동아일보-경제", "보수", "경제·부동산", "https://rss.donga.com/economy.xml"),
     ("조선일보-경제", "보수", "경제·부동산", "https://www.chosun.com/arc/outboundfeeds/rss/category/economy/?outputType=xml"),
     ("경향신문-경제", "진보", "경제·부동산", "https://www.khan.co.kr/rss/rssdata/economy_news.xml"),
     ("한겨레-경제", "진보", "경제·부동산", "https://www.hani.co.kr/rss/economy/"),
-    # 3) 사회·교육·노동 (특화검색/통신/방송/보수/진보 균형 — SBS sectionId=03 사회 정확 매핑)
+    # 3) 사회·교육·노동 (특화검색 1 / 통신·방송 4 / 보수 3 / 진보 4 = 12)
     (
         "구글검색-사회정책",
         "종합",
@@ -60,36 +67,48 @@ RSS_FEEDS: list[tuple[str, str, str, str]] = [
         + "&hl=ko&gl=KR&ceid=KR:ko",
     ),
     ("연합뉴스-사회", "통신/방송", "사회·교육·노동", "https://www.yna.co.kr/rss/society.xml"),
+    ("뉴시스-사회", "통신/방송", "사회·교육·노동", "https://www.newsis.com/RSS/society.xml"),
     ("SBS-사회", "통신/방송", "사회·교육·노동", "https://news.sbs.co.kr/news/SectionRssFeed.do?sectionId=03&plink=RSSREADER"),
     ("JTBC-사회", "통신/방송", "사회·교육·노동", "https://news-ex.jtbc.co.kr/v1/get/rss/section/30"),
     ("동아일보-사회", "보수", "사회·교육·노동", "https://rss.donga.com/national.xml"),
     ("조선일보-사회", "보수", "사회·교육·노동", "https://www.chosun.com/arc/outboundfeeds/rss/category/national/?outputType=xml"),
+    ("세계일보-사회", "보수", "사회·교육·노동", "https://www.segye.com/Articles/RSSList/segye_society.xml"),
     ("한겨레-사회", "진보", "사회·교육·노동", "https://www.hani.co.kr/rss/society/"),
     ("경향신문-사회", "진보", "사회·교육·노동", "https://www.khan.co.kr/rss/rssdata/society_news.xml"),
-    # 4) IT·생활·국제 (기술/IT전문/국제/방송/보수/진보 균형 — 전체 피드 제거, 전용 섹션 매핑)
+    ("오마이뉴스-사회", "진보", "사회·교육·노동", "https://rss.ohmynews.com/rss/society.xml"),
+    ("미디어오늘", "진보", "사회·교육·노동", "https://www.mediatoday.co.kr/rss/allArticle.xml"),
+    # 4) IT·생활·국제 (종합 2 / 통신·방송 3 / IT·AI전문 5 / 보수 2 / 진보 3 = 15)
     ("구글뉴스-기술", "종합", "IT·생활·국제", "https://news.google.com/rss/headlines/section/topic/TECHNOLOGY?hl=ko&gl=KR&ceid=KR:ko"),
     ("구글뉴스-국제", "종합", "IT·생활·국제", "https://news.google.com/rss/headlines/section/topic/WORLD?hl=ko&gl=KR&ceid=KR:ko"),
     ("연합뉴스-국제", "통신/방송", "IT·생활·국제", "https://www.yna.co.kr/rss/international.xml"),
+    ("뉴시스-국제", "통신/방송", "IT·생활·국제", "https://www.newsis.com/RSS/international.xml"),
     ("SBS-국제", "통신/방송", "IT·생활·국제", "https://news.sbs.co.kr/news/SectionRssFeed.do?sectionId=07&plink=RSSREADER"),
     ("블로터-IT", "경제/IT", "IT·생활·국제", "https://www.bloter.net/rss/allArticle.xml"),
     ("전자신문-IT", "경제/IT", "IT·생활·국제", "https://rss.etnews.com/Section902.xml"),
     ("한국경제-IT", "경제/IT", "IT·생활·국제", "https://www.hankyung.com/feed/it"),
+    ("AI타임스", "경제/IT", "IT·생활·국제", "https://www.aitimes.com/rss/allArticle.xml"),
+    ("아이뉴스24-IT", "경제/IT", "IT·생활·국제", "https://www.inews24.com/rss/news_it.xml"),
     ("한겨레-국제", "진보", "IT·생활·국제", "https://www.hani.co.kr/rss/international/"),
     ("한겨레-과학IT", "진보", "IT·생활·국제", "https://www.hani.co.kr/rss/science/"),
+    ("경향신문-국제", "진보", "IT·생활·국제", "https://www.khan.co.kr/rss/rssdata/kh_world.xml"),
     ("조선일보-국제", "보수", "IT·생활·국제", "https://www.chosun.com/arc/outboundfeeds/rss/category/international/?outputType=xml"),
+    ("국민일보-국제", "보수", "IT·생활·국제", "https://www.kmib.co.kr/rss/data/kmibIntRss.xml"),
 ]
 
-# Dedicated global / US-Europe / Big-Tech / international economy feeds for overnight slots
-# Mixes Korean international/tech outlets with English primary global sources (BBC, CNBC, TechCrunch, TheVerge, Reuters)
+# Dedicated global / US-Europe / Big-Tech / international economy feeds for overnight slots (31 feeds)
+# Mixes Korean international/AI outlets with English primary sources across US, UK, Europe & Global South
 GLOBAL_RSS_FEEDS: list[tuple[str, str, str, str]] = [
-    # Korean global / tech coverage
+    # Korean global / AI / tech coverage (16)
     ("구글뉴스-국제", "종합", "IT·생활·국제", "https://news.google.com/rss/headlines/section/topic/WORLD?hl=ko&gl=KR&ceid=KR:ko"),
     ("구글뉴스-기술", "종합", "IT·생활·국제", "https://news.google.com/rss/headlines/section/topic/TECHNOLOGY?hl=ko&gl=KR&ceid=KR:ko"),
     ("연합뉴스-국제", "통신/방송", "IT·생활·국제", "https://www.yna.co.kr/rss/international.xml"),
+    ("뉴시스-국제", "통신/방송", "IT·생활·국제", "https://www.newsis.com/RSS/international.xml"),
     ("SBS-국제", "통신/방송", "IT·생활·국제", "https://news.sbs.co.kr/news/SectionRssFeed.do?sectionId=07&plink=RSSREADER"),
     ("JTBC-국제", "통신/방송", "IT·생활·국제", "https://news-ex.jtbc.co.kr/v1/get/rss/section/40"),
     ("블로터-IT", "경제/IT", "IT·생활·국제", "https://www.bloter.net/rss/allArticle.xml"),
     ("한국경제-IT", "경제/IT", "IT·생활·국제", "https://www.hankyung.com/feed/it"),
+    ("AI타임스", "경제/IT", "IT·생활·국제", "https://www.aitimes.com/rss/allArticle.xml"),
+    ("이데일리-국제", "경제/IT", "IT·생활·국제", "https://rss.edaily.co.kr/world_news.xml"),
     ("한겨레-국제", "진보", "IT·생활·국제", "https://www.hani.co.kr/rss/international/"),
     ("경향신문-국제", "진보", "IT·생활·국제", "https://www.khan.co.kr/rss/rssdata/kh_world.xml"),
     ("동아일보-국제", "보수", "IT·생활·국제", "https://rss.donga.com/international.xml"),
@@ -110,14 +129,22 @@ GLOBAL_RSS_FEEDS: list[tuple[str, str, str, str]] = [
         + urllib.parse.quote("(연준 OR 관세 OR 무역전쟁 OR 유럽연합 OR 중국경제 OR 환율) (우려 OR 반발 OR 전망 OR 갈등) when:2d")
         + "&hl=ko&gl=KR&ceid=KR:ko",
     ),
-    # English primary global sources (zero translation lag for overnight global slots)
+    # English primary global sources: US/UK/Europe/Global South/Deep Tech (15)
     ("BBC-World", "해외원문", "IT·생활·국제", "https://feeds.bbci.co.uk/news/world/rss.xml"),
     ("BBC-Business", "해외원문", "IT·생활·국제", "https://feeds.bbci.co.uk/news/business/rss.xml"),
     ("BBC-Tech", "해외원문", "IT·생활·국제", "https://feeds.bbci.co.uk/news/technology/rss.xml"),
+    ("Guardian-World", "해외원문", "IT·생활·국제", "https://www.theguardian.com/world/rss"),
+    ("Guardian-Business", "해외원문", "IT·생활·국제", "https://www.theguardian.com/uk/business/rss"),
+    ("Guardian-Tech", "해외원문", "IT·생활·국제", "https://www.theguardian.com/uk/technology/rss"),
+    ("NPR-World", "해외원문", "IT·생활·국제", "https://feeds.npr.org/1004/rss.xml"),
+    ("NPR-Tech", "해외원문", "IT·생활·국제", "https://feeds.npr.org/1019/rss.xml"),
     ("CNBC-World", "해외원문", "IT·생활·국제", "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=100727362"),
     ("CNBC-Tech", "해외원문", "IT·생활·국제", "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=19854910"),
     ("TechCrunch", "해외원문", "IT·생활·국제", "https://techcrunch.com/feed/"),
     ("TheVerge", "해외원문", "IT·생활·국제", "https://www.theverge.com/rss/index.xml"),
+    ("ArsTechnica", "해외원문", "IT·생활·국제", "https://feeds.arstechnica.com/arstechnica/index"),
+    ("France24-World", "해외원문", "IT·생활·국제", "https://www.france24.com/en/rss"),
+    ("AlJazeera", "해외원문", "IT·생활·국제", "https://www.aljazeera.com/xml/rss/all.xml"),
     ("Reuters-Global", "해외원문", "IT·생활·국제", "https://news.google.com/rss/search?q=when:2d+source:Reuters&hl=en-US&gl=US&ceid=US:en"),
 ]
 
@@ -180,6 +207,11 @@ DOMAIN_TO_OUTLET: dict[str, str] = {
     "aitimes.com": "AI타임스",
     "bbc.co.uk": "BBC",
     "bbc.com": "BBC",
+    "theguardian.com": "Guardian",
+    "npr.org": "NPR",
+    "arstechnica.com": "ArsTechnica",
+    "france24.com": "France24",
+    "aljazeera.com": "AlJazeera",
     "reuters.com": "Reuters",
     "apnews.com": "AP",
     "cnbc.com": "CNBC",
@@ -482,7 +514,7 @@ def collect_articles_with_pool(
     per_feed_full: dict[tuple[str, str], list[dict[str, Any]]] = {}
     feeds_ok = 0
 
-    with ThreadPoolExecutor(max_workers=12) as pool:
+    with ThreadPoolExecutor(max_workers=16) as pool:
         futures = {
             pool.submit(_fetch_single_feed, name, group, cat, url, max_per_feed, cutoff): (cat, name)
             for name, group, cat, url in feeds
