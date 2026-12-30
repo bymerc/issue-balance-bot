@@ -346,6 +346,22 @@ def get_recent_posts_with_insights(limit: int = 12, access_token: str | None = N
     }
 
 
+def delete_post(post_id: str, access_token: str | None = None) -> dict[str, Any]:
+    """Delete a published Threads post by media ID (requires threads_delete scope)."""
+    token = access_token or os.environ["THREADS_ACCESS_TOKEN"]
+    pid = str(post_id or "").strip()
+    if not pid or not pid.isdigit():
+        raise ValueError(f"Invalid Threads post_id: {post_id!r}")
+    r = _request_with_retry(
+        "DELETE",
+        f"{GRAPH_BASE}/{pid}",
+        f"DELETE /{pid}",
+        params={"access_token": token},
+        timeout=30,
+    )
+    return r.json()
+
+
 def refresh_long_lived_token(access_token: str) -> dict[str, Any]:
     r = _request_with_retry(
         "GET",

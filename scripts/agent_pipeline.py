@@ -472,6 +472,15 @@ def cmd_insights(args: argparse.Namespace) -> None:
     print(json.dumps(data, ensure_ascii=False, indent=2))
 
 
+def cmd_delete_post(args: argparse.Namespace) -> None:
+    from threads_api import delete_post
+
+    env = _load_dotenv()
+    token = os.getenv("THREADS_ACCESS_TOKEN") or env.get("THREADS_ACCESS_TOKEN", "")
+    res = delete_post(args.id, access_token=token)
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Antigravity Ultra local pipeline CLI")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -507,6 +516,9 @@ def main() -> None:
     p_ins = sub.add_parser("insights")
     p_ins.add_argument("--limit", type=int, default=12)
 
+    p_del = sub.add_parser("delete-post")
+    p_del.add_argument("--id", required=True)
+
     args = parser.parse_args()
     if args.cmd == "status":
         cmd_status(args)
@@ -524,6 +536,8 @@ def main() -> None:
         cmd_prune_backed_up_media(args)
     elif args.cmd == "insights":
         cmd_insights(args)
+    elif args.cmd == "delete-post":
+        cmd_delete_post(args)
 
 
 if __name__ == "__main__":
