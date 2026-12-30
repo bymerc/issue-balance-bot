@@ -262,18 +262,35 @@ function getKstInfo(nowMs = Date.now()) {
   };
 }
 
-function findNextSlot(hhmm, startAfterMs = 0, nowMs = Date.now()) {
+export function findNextSlot(hhmm, startAfterMs = 0, nowMs = Date.now(), state = null) {
+  const policy = getCadencePolicy(state?.cadence);
+  const todayStr = getKstInfo(nowMs).dateTimeStr.slice(0, 10);
+  const stats = summarizePublishLog(state?.publish_log, todayStr);
+  const eligibleSlots = policy.overnightCap > 0 ? ALL_SLOTS : ALL_SLOTS.filter((s) => s.queue === "general");
+  const fallbackPool = eligibleSlots.length > 0 ? eligibleSlots : ALL_SLOTS;
+
   if (startAfterMs && nowMs < startAfterMs - 5 * 60 * 1000) {
     const startKst = getKstInfo(startAfterMs);
-    const matched = ALL_SLOTS.find((s) => s.time >= startKst.hhmm);
+    const matched = fallbackPool.find((s) => s.time >= startKst.hhmm);
     const label = matched ? (matched.queue === "global" ? "글로벌" : "일반") : "일반";
     const slotTime = matched ? matched.time : startKst.hhmm;
     return `${startKst.dateTimeStr.slice(0, 10)} ${slotTime} KST (${label} · 시작 예약)`;
   }
-  for (const s of ALL_SLOTS) {
-    if (s.time > hhmm) return `${s.time} KST (${s.queue === "global" ? "글로벌" : "일반"})`;
+
+  const first = fallbackPool[0];
+  if (stats.todayCount >= policy.dailyCap) {
+    return `내일 ${first.time} KST (${first.queue === "global" ? "글로벌" : "일반"} · 오늘 상한 도달)`;
   }
-  const first = ALL_SLOTS[0];
+
+  const minReadyTs = stats.lastPublishTs > 0 ? stats.lastPublishTs + policy.minGapHours * 60 * 60 * 1000 : 0;
+  for (const s of fallbackPool) {
+    if (s.time > hhmm) {
+      const slotTs = Date.parse(`${todayStr}T${s.time}:00+09:00`);
+      if (!minReadyTs || slotTs >= minReadyTs) {
+        return `${s.time} KST (${s.queue === "global" ? "글로벌" : "일반"})`;
+      }
+    }
+  }
   return `내일 ${first.time} KST (${first.queue === "global" ? "글로벌" : "일반"})`;
 }
 
@@ -493,7 +510,7 @@ function formatQueueMessage(state, hhmm, nowMs = Date.now()) {
     `📈 최근 중앙값 조회수: ${cadence.median_views}뷰 (표본 ${cadence.sample_size}건)\n` +
     `🚦 오늘 발행: ${stats.todayCount}/${policy.dailyCap}건 · 최소간격 ${policy.minGapHours}h · 컷오프 ${policy.minScore}점${overrideSuffix}\n` +
     `🌙 새벽 글로벌: ${overnightLabel}\n` +
-    `⏰ 다음 슬롯: ${findNextSlot(hhmm, state.start_after_ms, nowMs)}\n\n` +
+    `⏰ 다음 슬롯: ${findNextSlot(hhmm, state.start_after_ms, nowMs, state)}\n\n` +
     `📌 일과 일반 큐 (${state.general.length}/3)\n${genLines}\n\n` +
     `🌍 글로벌 큐 (${state.global.length}/1)\n${globLines}` +
     `${manualSection}\n\n` +
@@ -576,7 +593,7 @@ async function handleTextCommand(env, msg, allowedId, nowMs) {
     await saveState(env, state);
     await tgApi(env, "sendMessage", {
       chat_id: chatId,
-      text: `▶️ 예약 자동 발행을 재개했습니다.\n다음 슬롯: ${findNextSlot(kst.hhmm, state.start_after_ms, nowMs)}`,
+      text: `▶️ 예약 자동 발행을 재개했습니다.\n다음 슬롯: ${findNextSlot(kst.hhmm, state.start_after_ms, nowMs, state)}`,
     });
     return;
   }
@@ -861,7 +878,7 @@ export default {
             global: state.global,
             manual_requests: state.manual_requests,
             now_kst: kst.dateTimeStr,
-            next_slot_kst: findNextSlot(kst.hhmm, state.start_after_ms, nowMs),
+            next_slot_kst: findNextSlot(kst.hhmm, state.start_after_ms, nowMs, state),
           }),
           { headers: { "Content-Type": "application/json" } },
         );
@@ -990,7 +1007,7 @@ export default {
             paused: state.paused,
             start_after_ms: state.start_after_ms,
             start_after_kst: state.start_after_ms ? getKstInfo(state.start_after_ms).dateTimeStr : "",
-            next_slot_kst: findNextSlot(kst.hhmm, state.start_after_ms, nowMs),
+            next_slot_kst: findNextSlot(kst.hhmm, state.start_after_ms, nowMs, state),
           }),
           { headers: { "Content-Type": "application/json" } },
         );
