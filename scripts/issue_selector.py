@@ -339,7 +339,7 @@ def _classify_issue_track(groups: list[str], titles: list[str], summaries: list[
     joined_all = f"{' '.join(titles)} {' '.join(summaries[:5])}".lower()
     policy_hits = sum(1 for kw in VS_POLICY_SIGNALS if kw.lower() in joined_all)
     buzz_hits = sum(1 for kw in BUZZ_LIFESTYLE_SIGNALS if kw.lower() in joined_all)
-    if "화제/생활" in groups or (buzz_hits >= 2 and policy_hits <= 1):
+    if ("화제/생활" in groups and policy_hits <= 1) or (buzz_hits >= 2 and policy_hits <= 1):
         return "buzz"
     return "core"
 
