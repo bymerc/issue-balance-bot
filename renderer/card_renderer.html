@@ -555,6 +555,28 @@
       return lines;
     }
 
+    // Orphan-free balanced wrapper: avoids lonely 1-word trailing lines without adding line count
+    function wrapTextBalanced(ctx, text, maxWidth) {
+      const base = wrapText(ctx, text, maxWidth);
+      if (base.length < 2) return base;
+      const last = base[base.length - 1];
+      const lastW = ctx.measureText(last).width;
+      if (lastW >= maxWidth * 0.32 && last.length > 4) return base;
+
+      let best = base;
+      let bestLastW = lastW;
+      for (const frac of [0.92, 0.86, 0.80, 0.74, 0.68]) {
+        const cand = wrapText(ctx, text, maxWidth * frac);
+        if (cand.length !== base.length) continue;
+        const cw = ctx.measureText(cand[cand.length - 1]).width;
+        if (cw > bestLastW) {
+          best = cand;
+          bestLastW = cw;
+        }
+      }
+      return best;
+    }
+
     function roundRect(ctx, x, y, w, h, r) {
       ctx.beginPath();
       ctx.moveTo(x + r, y);
@@ -641,13 +663,13 @@
           const titleSize = Math.round((is45 ? 64 : 52) * sc);
           const titleLH = Math.round((is45 ? 78 : 64) * sc);
           ctx.font = `800 ${titleSize}px ${fontStack}`;
-          const titleLines = wrapText(ctx, state.s1Title, contentW);
+          const titleLines = wrapTextBalanced(ctx, state.s1Title, contentW);
           const titleH = titleLines.length * titleLH;
 
           const factSize = Math.round((is45 ? 32 : 26) * sc);
           const factLH = Math.round((is45 ? 44 : 36) * sc);
           ctx.font = `600 ${factSize}px ${fontStack}`;
-          const factLines = wrapText(ctx, state.s1Fact, contentW - 148);
+          const factLines = wrapTextBalanced(ctx, state.s1Fact, contentW - 148);
           const factBoxH = Math.max(Math.round(82 * sc), factLines.length * factLH + Math.round(34 * sc));
 
           const cardPadY = Math.round((is45 ? 28 : 20) * sc);
@@ -663,10 +685,10 @@
 
           const measureSide = (quote, subText) => {
             ctx.font = `800 ${qSize}px ${fontStack}`;
-            const qLines = wrapText(ctx, quote, textW);
+            const qLines = wrapTextBalanced(ctx, quote, textW);
             ctx.font = `600 ${sSize}px ${fontStack}`;
             const subs = (subText || '').split('\n').map(v => v.trim()).filter(Boolean).slice(0, 2);
-            const subLineGroups = subs.map(item => wrapText(ctx, item, textW - 22));
+            const subLineGroups = subs.map(item => wrapTextBalanced(ctx, item, textW - 22));
 
             let h = cardPadY + labelStep + afterDivGap + qLines.length * qLH;
             if (subLineGroups.length > 0) {
@@ -837,11 +859,11 @@
 
           const measureIssue = (topic, lText, rText) => {
             ctx.font = `800 ${topicSize}px ${fontStack}`;
-            const topicLines = wrapText(ctx, topic, contentW - boxPadX * 2);
+            const topicLines = wrapTextBalanced(ctx, topic, contentW - boxPadX * 2);
             const topicH = Math.max(1, topicLines.length) * topicLH;
             ctx.font = `700 ${bodySize}px ${fontStack}`;
-            const lLines = wrapText(ctx, lText, halfW);
-            const rLines = wrapText(ctx, rText, halfW);
+            const lLines = wrapTextBalanced(ctx, lText, halfW);
+            const rLines = wrapTextBalanced(ctx, rText, halfW);
             const maxLines = Math.max(1, lLines.length, rLines.length);
             const topPart = boxPadY + topicH + topicDivGap + afterDivGap + tagStep;
             const h = topPart + maxLines * bodyLH + boxPadY;
@@ -949,11 +971,11 @@
 
           // Measure Box 1
           ctx.font = `800 ${b1TitleSize}px ${fontStack}`;
-          const labelLines = wrapText(ctx, state.s3ThirdLabel, contentW - boxPadX * 2);
+          const labelLines = wrapTextBalanced(ctx, state.s3ThirdLabel, contentW - boxPadX * 2);
           const labelH = Math.max(1, labelLines.length) * b1TitleLH;
           ctx.font = `600 ${b1TextSize}px ${fontStack}`;
           const pts = (state.s3ThirdPoints || '').split('\n').map(s => s.trim()).filter(Boolean).slice(0, 2);
-          const ptGroups = pts.map(pt => wrapText(ctx, pt, contentW - boxPadX * 2 - 34));
+          const ptGroups = pts.map(pt => wrapTextBalanced(ctx, pt, contentW - boxPadX * 2 - 34));
           let b1H = boxPadY + labelH + b1TitleGap;
           ptGroups.forEach((lines, idx) => {
             b1H += lines.length * b1LH + (idx < ptGroups.length - 1 ? ptGap : 0);
@@ -962,11 +984,11 @@
 
           // Measure Box 2 & 3
           ctx.font = `700 ${subTextSize}px ${fontStack}`;
-          const dLines = wrapText(ctx, state.s3Dissent, contentW - boxPadX * 2);
+          const dLines = wrapTextBalanced(ctx, state.s3Dissent, contentW - boxPadX * 2);
           const b2H = boxPadY + subLabelStep + Math.max(1, dLines.length) * subLH + boxPadY;
 
           ctx.font = `800 ${subTextSize}px ${fontStack}`;
-          const sLines = wrapText(ctx, state.s3Schedule, contentW - boxPadX * 2);
+          const sLines = wrapTextBalanced(ctx, state.s3Schedule, contentW - boxPadX * 2);
           const b3H = boxPadY + subLabelStep + Math.max(1, sLines.length) * subLH + boxPadY;
 
           const gapHead = Math.round((is45 ? 28 : 18) * sc);

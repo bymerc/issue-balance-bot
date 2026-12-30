@@ -1253,19 +1253,19 @@ def detect_internal_duplications(data: dict[str, Any]) -> list[str]:
 
 
 CARD_FIELD_MAX_CHARS: dict[str, int] = {
-    "s1Title": 34,
-    "s1Fact": 88,
-    "s1LeftQuote": 36,
-    "s1RightQuote": 36,
-    "s2Topic1": 26,
-    "s2Topic2": 26,
-    "s2T1LeftText": 52,
-    "s2T1RightText": 52,
-    "s2T2LeftText": 52,
-    "s2T2RightText": 52,
-    "s3ThirdLabel": 24,
-    "s3Dissent": 48,
-    "s3Schedule": 48,
+    "s1Title": 28,
+    "s1Fact": 80,
+    "s1LeftQuote": 30,
+    "s1RightQuote": 30,
+    "s2Topic1": 22,
+    "s2Topic2": 22,
+    "s2T1LeftText": 42,
+    "s2T1RightText": 42,
+    "s2T2LeftText": 42,
+    "s2T2RightText": 42,
+    "s3ThirdLabel": 20,
+    "s3Dissent": 42,
+    "s3Schedule": 42,
 }
 
 
@@ -1278,9 +1278,9 @@ def validate_card_field_lengths(data: dict[str, Any]) -> list[str]:
             warnings.append(f"{field} 글자 수 초과 ({len(val)}자 > 최대 {max_len}자) — 문장 잘림 방지를 위해 핵심만 압축하세요.")
 
     for field, max_lines, max_line_len in (
-        ("s1LeftSub", 2, 32),
-        ("s1RightSub", 2, 32),
-        ("s3ThirdPoints", 2, 52),
+        ("s1LeftSub", 2, 25),
+        ("s1RightSub", 2, 25),
+        ("s3ThirdPoints", 2, 44),
     ):
         lines = [ln.strip() for ln in str(data.get(field) or "").split("\n") if ln.strip()]
         if len(lines) > max_lines:
