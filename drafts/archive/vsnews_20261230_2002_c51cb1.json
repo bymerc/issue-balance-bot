@@ -8,11 +8,11 @@
   "queue_type": "general",
   "is_update": false,
   "caption": "방미통위가 유진이엔티의 YTN 최대주주 변경 승인을 직권 취소했습니다. 절차적 정당성을 강조하는 입장과 법원 선고를 앞둔 무리한 조치라는 반발이 팽팽히 맞서는 가운데, 양측의 입장을 정리했습니다.",
-  "topic_tag": "사회이슈",
+  "topic_tag": "문화",
   "image_urls": [
-    "https://bymerc.github.io/issue-balance-bot/media/vsnews_20261230_2002_c51cb1/slide_01.png",
-    "https://bymerc.github.io/issue-balance-bot/media/vsnews_20261230_2002_c51cb1/slide_02.png",
-    "https://bymerc.github.io/issue-balance-bot/media/vsnews_20261230_2002_c51cb1/slide_03.png"
+    "https://bymerc.github.io/issue-balance-bot/media/vsnews_20261230_2002_c51cb1_v2/slide_01.png",
+    "https://bymerc.github.io/issue-balance-bot/media/vsnews_20261230_2002_c51cb1_v2/slide_02.png",
+    "https://bymerc.github.io/issue-balance-bot/media/vsnews_20261230_2002_c51cb1_v2/slide_03.png"
   ],
   "vs_json": {
     "s1Badge": "VS 뉴스 · 한눈에 보기",
@@ -40,7 +40,7 @@
     "s3Schedule": "유진이엔티 측의 집행정지 신청 결과 및 2027년 2월 항소심 선고 주목",
     "footer": "판단은 독자의 몫",
     "threadsCaption": "방미통위가 유진이엔티의 YTN 최대주주 변경 승인을 직권 취소했습니다. 절차적 정당성을 강조하는 입장과 법원 선고를 앞둔 무리한 조치라는 반발이 팽팽히 맞서는 가운데, 양측의 입장을 정리했습니다.",
-    "threadsTopicTag": "사회이슈",
+    "threadsTopicTag": "문화",
     "pollQuestion": "유진이엔티의 YTN 최대주주 승인 직권 취소 결정, 어떻게 보십니까?",
     "pollOptionA": "절차적 하자를 바로잡은 타당한 조치",
     "pollOptionB": "사법부 판단 전 무리한 행정권 행사",
