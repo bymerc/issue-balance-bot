@@ -243,37 +243,40 @@ def fetch_naver_search_trends(
     if not prepared:
         return {}
 
+    # Use short ASCII groupName IDs ("g0", "g1", ...) so long/quoted headlines never cause HTTP 400
+    indexed: list[tuple[str, str, list[str]]] = [
+        (f"g{idx}", topic, kws) for idx, (topic, kws) in enumerate(prepared)
+    ]
+
     # Batch 1: first up to 5 candidates -> pick highest-peak item as cross-batch anchor
-    batch1 = prepared[:5]
-    b1_groups = [{"groupName": t, "keywords": kws} for t, kws in batch1]
+    batch1 = indexed[:5]
+    b1_groups = [{"groupName": gid, "keywords": kws} for gid, _t, kws in batch1]
     b1_raw = _post_trend_batch(key_id, key, start_date, end_date, b1_groups)
     if not b1_raw:
         return {}
 
     raw_metrics: dict[str, dict[str, Any]] = {}
-    anchor_topic = ""
+    anchor_kws: list[str] = []
     anchor_b1_peak = 0.0
-    for topic, kws in batch1:
-        series = b1_raw.get(topic, [])
+    for gid, topic, kws in batch1:
+        series = b1_raw.get(gid, [])
         m = _compute_series_metrics(series, scale_factor=1.0)
         raw_metrics[topic] = {**m, "keywords": kws}
         max_v = max((float(d.get("ratio") or 0.0) for d in series), default=0.0)
         if max_v >= anchor_b1_peak:
             anchor_b1_peak = max_v
-            anchor_topic = topic
-
-    anchor_kws = dict(batch1).get(anchor_topic, [])
+            anchor_kws = kws
 
     # Subsequent batches: 4 candidates + 1 shared anchor -> normalize to batch-1 scale in parallel
-    rest = prepared[5:]
+    rest = indexed[5:]
     if rest:
-        batches: list[list[tuple[str, list[str]]]] = [rest[i : i + 4] for i in range(0, len(rest), 4)]
+        batches: list[list[tuple[str, str, list[str]]]] = [rest[i : i + 4] for i in range(0, len(rest), 4)]
         with ThreadPoolExecutor(max_workers=3) as pool:
             futs = {}
             for chunk in batches:
-                groups = [{"groupName": t, "keywords": kws} for t, kws in chunk]
-                if anchor_topic and anchor_kws and anchor_b1_peak > 0:
-                    groups.append({"groupName": "__ANCHOR__", "keywords": anchor_kws})
+                groups = [{"groupName": gid, "keywords": kws} for gid, _t, kws in chunk]
+                if anchor_kws and anchor_b1_peak > 0:
+                    groups.append({"groupName": "anchor", "keywords": anchor_kws})
                 futs[pool.submit(_post_trend_batch, key_id, key, start_date, end_date, groups)] = chunk
 
             for fut in as_completed(futs):
@@ -284,11 +287,11 @@ def fetch_naver_search_trends(
                     continue
                 if not res:
                     continue
-                anchor_series = res.get("__ANCHOR__", [])
+                anchor_series = res.get("anchor", [])
                 anchor_bn_peak = max((float(d.get("ratio") or 0.0) for d in anchor_series), default=0.0)
                 scale = (anchor_b1_peak / anchor_bn_peak) if (anchor_b1_peak > 0 and anchor_bn_peak > 0) else 1.0
-                for topic, kws in chunk:
-                    series = res.get(topic, [])
+                for gid, topic, kws in chunk:
+                    series = res.get(gid, [])
                     m = _compute_series_metrics(series, scale_factor=scale)
                     raw_metrics[topic] = {**m, "keywords": kws}
 
