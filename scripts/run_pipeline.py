@@ -29,20 +29,25 @@ from threads_api import build_slide_alt_texts, publish_carousel, publish_poll_re
 KST = timezone(timedelta(hours=9))
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_WORKER_URL = "https://issue-balance-telegram-webhook.bymerc-issue-balance.workers.dev"
+DEFAULT_MIN_PUBLISH_SCORE = 56.0
 
 
-def _fetch_queued_items() -> list[dict[str, Any]]:
+def _fetch_worker_status() -> dict[str, Any]:
     secret = os.getenv("TELEGRAM_WEBHOOK_SECRET", "").strip()
     if not secret:
-        return []
+        return {}
     base_url = (os.getenv("WEBHOOK_BASE_URL") or DEFAULT_WORKER_URL).rstrip("/")
     try:
         r = requests.get(f"{base_url}/queue/status", headers={"X-Admin-Secret": secret}, timeout=15)
         r.raise_for_status()
-        data = r.json()
-        return list(data.get("general", [])) + list(data.get("global", []))
+        return r.json()
     except Exception:
-        return []
+        return {}
+
+
+def _fetch_queued_items(status_data: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    data = status_data if status_data is not None else _fetch_worker_status()
+    return list(data.get("general", [])) + list(data.get("global", []))
 
 
 def _build_ascii_draft_id(title: str) -> str:
@@ -140,7 +145,11 @@ def run() -> None:
     history_path = ROOT / "data" / "posted_history.json"
     posted_history = load_posted_history(history_path, limit=60)
     recent_drafts = load_recent_archive_drafts(ROOT / "drafts" / "archive", days=5)
-    queued_items = _fetch_queued_items() if enqueue_mode else []
+    worker_status = _fetch_worker_status() if enqueue_mode else {}
+    queued_items = _fetch_queued_items(worker_status) if enqueue_mode else []
+    min_publish_score = float(
+        (worker_status.get("effective_policy") or {}).get("min_score", DEFAULT_MIN_PUBLISH_SCORE)
+    )
 
     collected = collect_articles_with_pool(
         max_total=72,
@@ -166,6 +175,17 @@ def run() -> None:
         trending_clusters=trending_clusters,
         buzz_clusters=buzz_clusters,
     )
+
+    try:
+        candidate_score = float(vs_json.get("priorityScore") or 50.0)
+    except (TypeError, ValueError):
+        candidate_score = 50.0
+    if enqueue_mode and not manual_topic and candidate_score < min_publish_score:
+        print(
+            f"[QualityFloor] Skipped below cutoff: score={candidate_score:.1f} < {min_publish_score:.1f} "
+            f"title={vs_json.get('s1Title', '')!r}"
+        )
+        return
 
     draft_dir = ROOT / "drafts" / "latest"
     for old_png in draft_dir.glob("*.png"):

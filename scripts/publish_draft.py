@@ -76,10 +76,13 @@ def main() -> None:
             return
 
         vs_json = meta.get("vs_json") or {}
+        base_caption = str(meta.get("caption") or "").strip()
+        user_note = os.getenv("USER_NOTE", "").strip()
+        final_caption = f"{user_note}\n\n{base_caption}".strip()[:490] if user_note else base_caption
         _wait_for_pages_urls(meta["image_urls"], timeout_sec=120)
         pub_res = publish_carousel(
             image_urls=meta["image_urls"],
-            caption=meta["caption"],
+            caption=final_caption,
             topic_tag=meta.get("topic_tag", "시사이슈"),
             alt_texts=build_slide_alt_texts(vs_json),
         )
@@ -126,8 +129,8 @@ def main() -> None:
         caption_style = meta.get("caption_style") or meta.get("vs_json", {}).get("captionStyle", "")
         if caption_style:
             entry["caption_style"] = caption_style
-        if meta.get("caption"):
-            entry["caption"] = str(meta["caption"])[:360]
+        if final_caption:
+            entry["caption"] = final_caption[:360]
         hist["posted"].append(entry)
         hist_path.write_text(json.dumps(hist, ensure_ascii=False, indent=2), encoding="utf-8")
 

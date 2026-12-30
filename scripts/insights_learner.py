@@ -20,6 +20,9 @@ ROOT = Path(__file__).resolve().parent.parent
 GRAPH_BASE = "https://graph.threads.net/v1.0"
 DEFAULT_WEIGHTS_PATH = ROOT / "data" / "performance_weights.json"
 DEFAULT_HISTORY_PATH = ROOT / "data" / "posted_history.json"
+DEFAULT_WORKER_URL = "https://issue-balance-telegram-webhook.bymerc-issue-balance.workers.dev"
+SPINOFF_TAG_EXCLUDES = {"이슈밸번외", "선택c", "선택C"}
+SPINOFF_PREFIX_RE = re.compile(r"^\[(?:이슈밸\s*)?번외")
 
 
 def _load_dotenv() -> dict[str, str]:
@@ -38,6 +41,8 @@ def _empty_weights() -> dict[str, Any]:
     return {
         "updated_kst": "",
         "sample_size": 0,
+        "median_views": 0.0,
+        "views_sample_size": 0,
         "baseline_engagement": 0.0,
         "category_weights": {},
         "tier_weights": {},
@@ -45,6 +50,51 @@ def _empty_weights() -> dict[str, Any]:
         "slot_hour_weights": {},
         "tag_stats": {},
     }
+
+
+def compute_median_views(eligible: list[dict[str, Any]], window: int = 7) -> tuple[float, int]:
+    """Compute median views across the most recent `window` eligible posts (12h+ old)."""
+    if not eligible:
+        return 0.0, 0
+    ordered = sorted(eligible, key=lambda e: float(e.get("age_hours", 999999.0)))
+    recent = ordered[:window]
+    vals = sorted(float(e.get("views", 0.0) or 0.0) for e in recent)
+    n = len(vals)
+    if n % 2 == 1:
+        med = vals[n // 2]
+    else:
+        med = (vals[n // 2 - 1] + vals[n // 2]) / 2.0
+    return round(med, 1), n
+
+
+def sync_cadence_to_worker(
+    median_views: float,
+    sample_size: int,
+    updated_kst: str,
+) -> dict[str, Any] | None:
+    """Push latest median_views metric to Cloudflare Worker /queue/metrics (best-effort)."""
+    env = _load_dotenv()
+    secret = (os.getenv("TELEGRAM_WEBHOOK_SECRET") or env.get("TELEGRAM_WEBHOOK_SECRET") or "").strip()
+    if not secret:
+        print("[Insights] TELEGRAM_WEBHOOK_SECRET missing; skipping Worker cadence sync.")
+        return None
+    base_url = (os.getenv("WEBHOOK_BASE_URL") or env.get("WEBHOOK_BASE_URL") or DEFAULT_WORKER_URL).rstrip("/")
+    try:
+        resp = requests.post(
+            f"{base_url}/queue/metrics",
+            headers={"X-Admin-Secret": secret, "Content-Type": "application/json"},
+            json={
+                "median_views": float(median_views),
+                "sample_size": int(sample_size),
+                "updated_kst": updated_kst,
+            },
+            timeout=15,
+        )
+        resp.raise_for_status()
+        return resp.json()
+    except Exception as exc:
+        print(f"[Insights] Worker cadence sync skipped ({type(exc).__name__}: {exc})")
+        return None
 
 
 def load_performance_weights(path: Path = DEFAULT_WEIGHTS_PATH) -> dict[str, Any]:
@@ -171,6 +221,16 @@ def update_performance_weights(
         if age_hours < min_age_hours or age_hours > max_age_hours:
             continue
 
+        raw_first_line = (p.get("text") or "").splitlines()[0].strip() if p.get("text") else ""
+        live_tag = str(p.get("topic_tag") or "").strip()
+        if live_tag in SPINOFF_TAG_EXCLUDES or SPINOFF_PREFIX_RE.match(raw_first_line):
+            continue
+        first_line = re.sub(r"^\[VS\s*뉴스\]\s*", "", raw_first_line).strip()
+        hist_row = hist_by_id.get(pid) or hist_by_title.get(_norm_title(first_line)) or {}
+        if (hist_by_id or hist_by_title) and not hist_row:
+            # Engine-1 isolation guard: ignore untracked manual/spinoff posts so baseline & tier weights stay unpolluted
+            continue
+
         ins_resp = requests.get(
             f"{GRAPH_BASE}/{pid}/insights",
             params={"metric": "views,likes,replies,reposts,quotes", "access_token": token},
@@ -195,15 +255,10 @@ def update_performance_weights(
         quotes = metrics.get("quotes", 0.0)
         eng = round(views * 0.1 + likes * 3.0 + replies * 12.0 + reposts * 15.0 + quotes * 20.0, 2)
 
-        first_line = (p.get("text") or "").splitlines()[0] if p.get("text") else ""
-        first_line = re.sub(r"^\[VS\s*뉴스\]\s*", "", first_line).strip()
-        hist_row = hist_by_id.get(pid) or hist_by_title.get(_norm_title(first_line)) or {}
-
         category = str(hist_row.get("category") or "").strip()
         tier = str(hist_row.get("tier") or "").strip().lower()
         if tier not in ("major", "mid", "buzz"):
             tier = "buzz" if hist_row.get("track") == "buzz" else "major"
-        live_tag = str(p.get("topic_tag") or "").strip()
         topic_tag = live_tag or str(hist_row.get("topic_tag") or "").strip()
         slot_hour = str(hist_row.get("slot_hour") or ts_dt.astimezone(KST).strftime("%H")).strip()
 
@@ -223,6 +278,7 @@ def update_performance_weights(
         })
 
     sample_size = len(eligible)
+    median_views, views_sample_size = compute_median_views(eligible, window=7)
     baseline = round(sum(e["engagement"] for e in eligible) / sample_size, 2) if sample_size else 0.0
 
     cat_buckets: dict[str, list[float]] = {}
@@ -245,9 +301,12 @@ def update_performance_weights(
     tag_w, tag_stats = _compute_shrunk_weights(tag_buckets, baseline, sample_size)
     hour_w, _ = _compute_shrunk_weights(hour_buckets, baseline, sample_size)
 
-    result = {
-        "updated_kst": datetime.now(KST).strftime("%Y-%m-%d %H:%M"),
+    updated_kst = datetime.now(KST).strftime("%Y-%m-%d %H:%M")
+    result: dict[str, Any] = {
+        "updated_kst": updated_kst,
         "sample_size": sample_size,
+        "median_views": median_views,
+        "views_sample_size": views_sample_size,
         "baseline_engagement": baseline,
         "category_weights": cat_w,
         "tier_weights": tier_w,
@@ -260,6 +319,10 @@ def update_performance_weights(
     tmp_path = out_path.with_suffix(".json.tmp")
     tmp_path.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp_path.replace(out_path)
+
+    worker_sync = sync_cadence_to_worker(median_views, views_sample_size, updated_kst)
+    if worker_sync is not None:
+        result["worker_cadence"] = worker_sync
     return result
 
 

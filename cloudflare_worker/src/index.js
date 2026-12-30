@@ -11,8 +11,159 @@ const ALL_SLOTS = [
 
 const MAX_DRAFT_AGE_HOURS = 48;
 const MIN_OPTOUT_MINUTES = 10;
-const CLOUD_FALLBACK_COOLDOWN_MS = 90 * 60 * 1000;
-const ANTI_STARVATION_MS = 24 * 60 * 60 * 1000;
+const DRY_ALERT_AFTER_MS = 48 * 60 * 60 * 1000;
+const DRY_ALERT_COOLDOWN_MS = 24 * 60 * 60 * 1000;
+
+const CADENCE_TIER_ORDER = ["cold", "warm", "traction", "scale"];
+const CADENCE_TIERS = {
+  cold: { tier: "cold", label: "초기(Cold)", dailyCap: 2, minGapHours: 5, minScore: 56, overnightCap: 0 },
+  warm: { tier: "warm", label: "반응(Warm)", dailyCap: 4, minGapHours: 3.5, minScore: 54, overnightCap: 0 },
+  traction: { tier: "traction", label: "안착(Traction)", dailyCap: 6, minGapHours: 2.5, minScore: 52, overnightCap: 1 },
+  scale: { tier: "scale", label: "확장(Scale)", dailyCap: 8, minGapHours: 2, minScore: 50, overnightCap: 2 },
+};
+
+function defaultCadence() {
+  return {
+    tier: "cold",
+    pending_tier: null,
+    pending_hits: 0,
+    median_views: 0,
+    sample_size: 0,
+    min_score_override: null,
+    updated_kst: "",
+  };
+}
+
+function normalizeCadence(raw) {
+  const base = defaultCadence();
+  if (!raw || typeof raw !== "object") return base;
+  const tier = CADENCE_TIERS[raw.tier] ? raw.tier : "cold";
+  const pendingTier = CADENCE_TIERS[raw.pending_tier] ? raw.pending_tier : null;
+  const pendingHits = Number.isFinite(Number(raw.pending_hits)) ? Math.max(0, Math.floor(Number(raw.pending_hits))) : 0;
+  const medianViews = Number.isFinite(Number(raw.median_views)) ? Math.max(0, Number(raw.median_views)) : 0;
+  const sampleSize = Number.isFinite(Number(raw.sample_size)) ? Math.max(0, Math.floor(Number(raw.sample_size))) : 0;
+  const overrideRaw = raw.min_score_override;
+  const minScoreOverride =
+    overrideRaw !== null && overrideRaw !== undefined && overrideRaw !== "" && Number.isFinite(Number(overrideRaw))
+      ? Math.max(0, Math.min(100, Number(overrideRaw)))
+      : null;
+  return {
+    tier,
+    pending_tier: pendingTier,
+    pending_hits: pendingHits,
+    median_views: Math.round(medianViews * 10) / 10,
+    sample_size: sampleSize,
+    min_score_override: minScoreOverride,
+    updated_kst: String(raw.updated_kst || ""),
+  };
+}
+
+function targetTierForMedianViews(medianViews) {
+  const v = Number(medianViews || 0);
+  if (v >= 2000) return "scale";
+  if (v >= 500) return "traction";
+  if (v >= 100) return "warm";
+  return "cold";
+}
+
+export function getCadencePolicy(cadence) {
+  const c = normalizeCadence(cadence);
+  const spec = CADENCE_TIERS[c.tier] || CADENCE_TIERS.cold;
+  return {
+    ...spec,
+    minScore: c.min_score_override !== null ? c.min_score_override : spec.minScore,
+    minScoreOverride: c.min_score_override,
+  };
+}
+
+export function applyMetricsToCadence(prevCadence, medianViews, sampleSize, nowKstStr = "") {
+  const cur = normalizeCadence(prevCadence);
+  const mv = Number.isFinite(Number(medianViews)) ? Math.max(0, Math.round(Number(medianViews) * 10) / 10) : cur.median_views;
+  const ss = Number.isFinite(Number(sampleSize)) ? Math.max(0, Math.floor(Number(sampleSize))) : cur.sample_size;
+  const target = targetTierForMedianViews(mv);
+  const curIdx = CADENCE_TIER_ORDER.indexOf(cur.tier);
+  const targetIdx = CADENCE_TIER_ORDER.indexOf(target);
+
+  let nextTier = cur.tier;
+  let nextPendingTier = null;
+  let nextPendingHits = 0;
+
+  if (targetIdx > curIdx) {
+    // Promotion requires 2 consecutive syncs in the higher bracket (hysteresis)
+    if (cur.pending_tier === target) {
+      const hits = cur.pending_hits + 1;
+      if (hits >= 2) {
+        nextTier = target;
+        nextPendingTier = null;
+        nextPendingHits = 0;
+      } else {
+        nextPendingTier = target;
+        nextPendingHits = hits;
+      }
+    } else {
+      nextPendingTier = target;
+      nextPendingHits = 1;
+    }
+  } else if (targetIdx < curIdx) {
+    // Demotion applies immediately once sample_size >= 5
+    if (ss >= 5) {
+      nextTier = target;
+      nextPendingTier = null;
+      nextPendingHits = 0;
+    } else {
+      nextPendingTier = cur.pending_tier;
+      nextPendingHits = cur.pending_hits;
+    }
+  }
+
+  return {
+    tier: nextTier,
+    pending_tier: nextPendingTier,
+    pending_hits: nextPendingHits,
+    median_views: mv,
+    sample_size: ss,
+    min_score_override: cur.min_score_override,
+    updated_kst: nowKstStr || cur.updated_kst,
+  };
+}
+
+function summarizePublishLog(publishLog, todayStr) {
+  const log = Array.isArray(publishLog) ? publishLog : [];
+  let todayCount = 0;
+  let todayOvernightCount = 0;
+  let lastPublishTs = 0;
+  for (const row of log) {
+    const ts = Number(row?.ts || 0);
+    if (ts > lastPublishTs) lastPublishTs = ts;
+    if (row?.kst_date === todayStr) {
+      todayCount += 1;
+      if (row?.queue === "global") todayOvernightCount += 1;
+    }
+  }
+  return { todayCount, todayOvernightCount, lastPublishTs };
+}
+
+function buildEffectivePolicyResponse(state, nowMs) {
+  const kst = getKstInfo(nowMs);
+  const todayStr = kst.dateTimeStr.slice(0, 10);
+  const cadence = normalizeCadence(state.cadence);
+  const policy = getCadencePolicy(cadence);
+  const stats = summarizePublishLog(state.publish_log, todayStr);
+  return {
+    tier: policy.tier,
+    label: policy.label,
+    daily_cap: policy.dailyCap,
+    min_gap_hours: policy.minGapHours,
+    min_score: policy.minScore,
+    min_score_override: policy.minScoreOverride,
+    overnight_cap: policy.overnightCap,
+    today_published: stats.todayCount,
+    today_overnight_published: stats.todayOvernightCount,
+    last_publish_ts: stats.lastPublishTs,
+    median_views: cadence.median_views,
+    sample_size: cadence.sample_size,
+  };
+}
 
 const SLOT_RULES = {
   "07:30": { mode: "tier_then_score", order: ["major", "mid", "buzz"] },
@@ -35,14 +186,12 @@ function normalizeTier(item) {
   return item?.track === "buzz" ? "buzz" : "major";
 }
 
-function effectiveScore(item, nowMs) {
+function effectiveScore(item) {
   const raw = Number(item?.priority_score);
-  const base = Number.isFinite(raw) ? raw : 50;
-  const ageMs = item?.enqueued_at ? Math.max(0, nowMs - Number(item.enqueued_at)) : 0;
-  return base + (ageMs >= ANTI_STARVATION_MS ? 20 : 0);
+  return Number.isFinite(raw) ? raw : 50;
 }
 
-export function pickDraftIndexForSlot(list, slotEntry, nowMs = Date.now()) {
+export function pickDraftIndexForSlot(list, slotEntry, nowMs = Date.now(), minScore = 0) {
   if (!Array.isArray(list) || list.length === 0) return -1;
   const minReadyAt = nowMs - MIN_OPTOUT_MINUTES * 60 * 1000;
   const readyIndices = [];
@@ -50,7 +199,10 @@ export function pickDraftIndexForSlot(list, slotEntry, nowMs = Date.now()) {
     const enq = Number(list[i]?.enqueued_at || 0);
     if (!enq || enq <= minReadyAt) readyIndices.push(i);
   }
-  const pool = readyIndices.length > 0 ? readyIndices : list.map((_, i) => i);
+  const readyPool = readyIndices.length > 0 ? readyIndices : list.map((_, i) => i);
+  const threshold = Number.isFinite(Number(minScore)) ? Number(minScore) : 0;
+  const pool = readyPool.filter((idx) => effectiveScore(list[idx]) >= threshold);
+  if (pool.length === 0) return -1;
   const rule = (slotEntry && SLOT_RULES[slotEntry.time]) || { mode: "highest_score" };
 
   if (rule.mode === "tier_then_score" && Array.isArray(rule.order)) {
@@ -58,7 +210,7 @@ export function pickDraftIndexForSlot(list, slotEntry, nowMs = Date.now()) {
       const matched = pool.filter((idx) => normalizeTier(list[idx]) === wantedTier);
       if (matched.length > 0) {
         matched.sort((a, b) => {
-          const scoreDiff = effectiveScore(list[b], nowMs) - effectiveScore(list[a], nowMs);
+          const scoreDiff = effectiveScore(list[b]) - effectiveScore(list[a]);
           if (Math.abs(scoreDiff) > 0.01) return scoreDiff;
           return Number(list[a]?.enqueued_at || 0) - Number(list[b]?.enqueued_at || 0);
         });
@@ -68,7 +220,7 @@ export function pickDraftIndexForSlot(list, slotEntry, nowMs = Date.now()) {
   }
 
   pool.sort((a, b) => {
-    const scoreDiff = effectiveScore(list[b], nowMs) - effectiveScore(list[a], nowMs);
+    const scoreDiff = effectiveScore(list[b]) - effectiveScore(list[a]);
     if (Math.abs(scoreDiff) > 0.01) return scoreDiff;
     return Number(list[a]?.enqueued_at || 0) - Number(list[b]?.enqueued_at || 0);
   });
@@ -152,7 +304,9 @@ async function loadState(env) {
     return {
       paused: false,
       start_after_ms: 0,
-      last_cloud_fallback_ms: 0,
+      last_dry_alert_ms: 0,
+      cadence: defaultCadence(),
+      publish_log: [],
       general: [],
       global: [],
       dispatched: [],
@@ -164,7 +318,9 @@ async function loadState(env) {
     return {
       paused: false,
       start_after_ms: 0,
-      last_cloud_fallback_ms: 0,
+      last_dry_alert_ms: 0,
+      cadence: defaultCadence(),
+      publish_log: [],
       general: [],
       global: [],
       dispatched: [],
@@ -174,7 +330,9 @@ async function loadState(env) {
   return {
     paused: Boolean(raw.paused),
     start_after_ms: Number(raw.start_after_ms || 0),
-    last_cloud_fallback_ms: Number(raw.last_cloud_fallback_ms || 0),
+    last_dry_alert_ms: Number(raw.last_dry_alert_ms || 0),
+    cadence: normalizeCadence(raw.cadence),
+    publish_log: Array.isArray(raw.publish_log) ? raw.publish_log : [],
     general: Array.isArray(raw.general) ? raw.general : [],
     global: Array.isArray(raw.global) ? raw.global : [],
     dispatched: Array.isArray(raw.dispatched) ? raw.dispatched : [],
@@ -187,7 +345,9 @@ async function saveState(env, state) {
   const trimmed = {
     paused: Boolean(state.paused),
     start_after_ms: Number(state.start_after_ms || 0),
-    last_cloud_fallback_ms: Number(state.last_cloud_fallback_ms || 0),
+    last_dry_alert_ms: Number(state.last_dry_alert_ms || 0),
+    cadence: normalizeCadence(state.cadence),
+    publish_log: (Array.isArray(state.publish_log) ? state.publish_log : []).slice(-30),
     general: state.general.slice(-30),
     global: state.global.slice(-30),
     dispatched: state.dispatched.slice(-150),
@@ -227,8 +387,11 @@ async function clearButtons(env, chatId, messageId) {
   }).catch(() => {});
 }
 
-async function triggerGithubPublish(env, draftId) {
+async function triggerGithubPublish(env, draftId, userNote = "") {
   const repo = env.GH_REPO || "bymerc/issue-balance-bot";
+  const payload = { draft_id: draftId };
+  const cleanNote = String(userNote || "").trim();
+  if (cleanNote) payload.user_note = cleanNote;
   return fetch(`https://api.github.com/repos/${repo}/dispatches`, {
     method: "POST",
     headers: {
@@ -240,7 +403,7 @@ async function triggerGithubPublish(env, draftId) {
     },
     body: JSON.stringify({
       event_type: "approve_draft",
-      client_payload: { draft_id: draftId },
+      client_payload: payload,
     }),
   });
 }
@@ -287,14 +450,23 @@ async function triggerGithubCloudFallback(env, topicMode) {
 }
 
 function formatQueueMessage(state, hhmm, nowMs = Date.now()) {
-  const statusLine = state.paused ? "⏸ 상태: 일시정지 (자동 발행 멈춤)" : "▶️ 상태: 자동 발행 활성 (하루 12건)";
+  const kst = getKstInfo(nowMs);
+  const todayStr = kst.dateTimeStr.slice(0, 10);
+  const cadence = normalizeCadence(state.cadence);
+  const policy = getCadencePolicy(cadence);
+  const stats = summarizePublishLog(state.publish_log, todayStr);
+  const statusLine = state.paused
+    ? "⏸ 상태: 일시정지 (자동 발행 멈춤)"
+    : `▶️ 상태: 조회수 연동 자동 발행 활성 (${policy.label})`;
   const tierLabel = { major: "대형", mid: "중형", buzz: "화제" };
   const genLines = state.general.length
     ? state.general
         .map((x, i) => {
           const t = normalizeTier(x);
           const sc = Number.isFinite(Number(x.priority_score)) ? Math.round(Number(x.priority_score)) : 50;
-          return `  ${i + 1}. [${tierLabel[t]}|${sc}점] ${x.title || x.draft_id}`;
+          const noteTag = x.user_note ? " 💬코멘트" : "";
+          const gateTag = sc < policy.minScore ? " (컷오프 미달)" : "";
+          return `  ${i + 1}. [${tierLabel[t]}|${sc}점] ${x.title || x.draft_id}${noteTag}${gateTag}`;
         })
         .join("\n")
     : "  (비어 있음)";
@@ -302,7 +474,9 @@ function formatQueueMessage(state, hhmm, nowMs = Date.now()) {
     ? state.global
         .map((x, i) => {
           const sc = Number.isFinite(Number(x.priority_score)) ? Math.round(Number(x.priority_score)) : 50;
-          return `  ${i + 1}. [글로벌|${sc}점] ${x.title || x.draft_id}`;
+          const noteTag = x.user_note ? " 💬코멘트" : "";
+          const gateTag = sc < policy.minScore ? " (컷오프 미달)" : "";
+          return `  ${i + 1}. [글로벌|${sc}점] ${x.title || x.draft_id}${noteTag}${gateTag}`;
         })
         .join("\n")
     : "  (비어 있음)";
@@ -311,20 +485,62 @@ function formatQueueMessage(state, hhmm, nowMs = Date.now()) {
     ? `\n\n🔎 Antigravity 생성 대기 중인 수동 주제 (${manualList.length}건)\n` +
       manualList.map((x, i) => `  ${i + 1}. ${x.topic}`).join("\n")
     : "";
+  const overnightLabel = policy.overnightCap > 0 ? `ON (최대 ${policy.overnightCap}건)` : "OFF (주간 폴백)";
+  const overrideSuffix = policy.minScoreOverride !== null ? " [수동]" : " [자동]";
   return (
     `📋 이슈밸 예약 큐 현황\n` +
     `${statusLine}\n` +
+    `📈 최근 중앙값 조회수: ${cadence.median_views}뷰 (표본 ${cadence.sample_size}건)\n` +
+    `🚦 오늘 발행: ${stats.todayCount}/${policy.dailyCap}건 · 최소간격 ${policy.minGapHours}h · 컷오프 ${policy.minScore}점${overrideSuffix}\n` +
+    `🌙 새벽 글로벌: ${overnightLabel}\n` +
     `⏰ 다음 슬롯: ${findNextSlot(hhmm, state.start_after_ms, nowMs)}\n\n` +
-    `📌 일과 일반 큐 (${state.general.length}/8)\n${genLines}\n\n` +
-    `🌍 새벽 글로벌 큐 (${state.global.length}/3)\n${globLines}` +
+    `📌 일과 일반 큐 (${state.general.length}/3)\n${genLines}\n\n` +
+    `🌍 글로벌 큐 (${state.global.length}/1)\n${globLines}` +
     `${manualSection}\n\n` +
-    `명령어: /큐 · /일시정지 · /재개 · /주제 <키워드>`
+    `명령어: /큐 · /일시정지 · /재개 · /컷오프 <점수|자동> · /주제 <키워드>`
   );
 }
 
 async function handleTextCommand(env, msg, allowedId, nowMs) {
   const text = String(msg.text || "").trim();
   const chatId = msg.chat?.id ?? allowedId;
+
+  // Optional 1-line editor note by replying directly to a queued draft preview message
+  const repliedText = String(msg.reply_to_message?.text || "");
+  if (repliedText && !text.startsWith("/")) {
+    const idMatch = /초안 ID:\s*([A-Za-z0-9_-]{1,50})/.exec(repliedText);
+    if (idMatch) {
+      const targetId = idMatch[1];
+      const state = await loadState(env);
+      const found =
+        state.general.find((x) => x.draft_id === targetId) ||
+        state.global.find((x) => x.draft_id === targetId);
+      if (!found) {
+        await tgApi(env, "sendMessage", {
+          chat_id: chatId,
+          text: `ℹ️ 초안(${targetId})은 이미 발행되었거나 큐에 없습니다.`,
+        });
+        return;
+      }
+      if (text === "삭제" || text === "지우기") {
+        found.user_note = "";
+        await saveState(env, state);
+        await tgApi(env, "sendMessage", {
+          chat_id: chatId,
+          text: `🧹 초안(${targetId})의 한 줄 코멘트를 삭제했습니다.`,
+        });
+      } else {
+        found.user_note = text.slice(0, 140);
+        await saveState(env, state);
+        await tgApi(env, "sendMessage", {
+          chat_id: chatId,
+          text: `💬 코멘트 저장 완료 (${targetId})\n캡션 첫 줄에 추가됩니다:\n"${found.user_note}"\n(지우려면 같은 메시지에 '삭제' 답장)`,
+        });
+      }
+      return;
+    }
+  }
+
   if (!text.startsWith("/")) return;
 
   const [cmdRaw, ...rest] = text.split(/\s+/);
@@ -400,24 +616,71 @@ async function handleTextCommand(env, msg, allowedId, nowMs) {
     return;
   }
 
+  if (cmd === "/컷오프" || cmd === "/cutoff") {
+    const state = await loadState(env);
+    const cadence = normalizeCadence(state.cadence);
+    if (!arg) {
+      const policy = getCadencePolicy(cadence);
+      await tgApi(env, "sendMessage", {
+        chat_id: chatId,
+        text:
+          `🎯 현재 품질 컷오프: ${policy.minScore}점 (${policy.minScoreOverride !== null ? "수동 고정" : `${policy.label} 자동`})\n` +
+          `변경: /컷오프 60\n자동 복귀: /컷오프 자동`,
+      });
+      return;
+    }
+    if (arg === "자동" || arg.toLowerCase() === "auto") {
+      cadence.min_score_override = null;
+      state.cadence = cadence;
+      await saveState(env, state);
+      const policy = getCadencePolicy(cadence);
+      await tgApi(env, "sendMessage", {
+        chat_id: chatId,
+        text: `🔄 품질 컷오프를 자동 모드로 복귀했습니다. (현재 ${policy.label}: ${policy.minScore}점)`,
+      });
+      return;
+    }
+    const parsed = Number(arg);
+    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100) {
+      await tgApi(env, "sendMessage", {
+        chat_id: chatId,
+        text: "사용법: /컷오프 56 (0~100 사이 숫자) 또는 /컷오프 자동",
+      });
+      return;
+    }
+    cadence.min_score_override = Math.round(parsed * 10) / 10;
+    state.cadence = cadence;
+    await saveState(env, state);
+    await tgApi(env, "sendMessage", {
+      chat_id: chatId,
+      text: `🎯 품질 컷오프를 ${cadence.min_score_override}점으로 수동 고정했습니다. (미달 초안은 발행 SKIP)`,
+    });
+    return;
+  }
+
   if (cmd === "/도움" || cmd === "/help") {
     await tgApi(env, "sendMessage", {
       chat_id: chatId,
       text:
         "🤖 이슈밸 리모컨 명령어\n" +
-        "• /큐 : 예약 대기 목록 및 다음 발행 슬롯 확인\n" +
+        "• /큐 : 예약 대기 목록 · 조회수 구간 · 다음 슬롯 확인\n" +
+        "• /컷오프 <점수|자동> : 발행 최소 품질 점수 조정\n" +
         "• /일시정지 : 정시 자동 발행 일시중지\n" +
         "• /재개 : 정시 자동 발행 재개\n" +
-        "• /주제 <키워드> : 특정 이슈 초안 즉시 생성\n\n" +
-        "발행 스케줄 (하루 12건 KST)\n" +
-        "• 일과(일반 9건): 07:30 · 09:00 · 11:00 · 12:30 · 14:30 · 16:30 · 18:00 · 20:00 · 22:00\n" +
-        "• 새벽(글로벌 3건): 00:30 · 03:00 · 05:30",
+        "• /주제 <키워드> : 특정 이슈 초안 즉시 생성\n" +
+        "• 미리보기 메시지에 답장 : 본인 한 줄 코멘트를 캡션 첫 줄에 추가 ('삭제'로 제거)\n\n" +
+        "조회수 연동 동적 주기 (팔로워 미반영 · 기준 미달 시 SKIP)\n" +
+        "• Cold (<100뷰): 일 0~2건 · 간격 5h · 컷오프 56 · 새벽 OFF\n" +
+        "• Warm (100~499): 일 0~4건 · 간격 3.5h · 컷오프 54 · 새벽 OFF\n" +
+        "• Traction (500~1999): 일 0~6건 · 간격 2.5h · 컷오프 52 · 새벽 1건\n" +
+        "• Scale (2000+): 일 0~8건 · 간격 2h · 컷오프 50 · 새벽 2건",
     });
   }
 }
 
 export async function runScheduledTick(env, nowMs = Date.now()) {
   const kst = getKstInfo(nowMs);
+  const todayStr = kst.dateTimeStr.slice(0, 10);
   const slotEntry = ALL_SLOTS.find((s) => s.time === kst.slotHHMM);
 
   const state = await loadState(env);
@@ -437,89 +700,115 @@ export async function runScheduledTick(env, nowMs = Date.now()) {
     return { triggered: false, reason: `before start_after (${getKstInfo(state.start_after_ms).dateTimeStr} KST)` };
   }
 
+  const policy = getCadencePolicy(state.cadence);
+  const { todayCount, todayOvernightCount, lastPublishTs } = summarizePublishLog(state.publish_log, todayStr);
+
   let publishResult = { triggered: false, reason: `non-publish slot ${kst.slotHHMM}` };
   const chatId = String(env.ALLOWED_USER_ID || "").trim();
 
   if (slotEntry) {
     const queueKey = slotEntry.queue;
-    const list = state[queueKey];
-    if (!list.length) {
-      publishResult = { triggered: false, reason: `${queueKey} queue empty at ${kst.slotHHMM}` };
+    if (todayCount >= policy.dailyCap) {
+      publishResult = { triggered: false, reason: "daily_cap_reached", daily_cap: policy.dailyCap, today_count: todayCount };
+    } else if (lastPublishTs > 0 && nowMs - lastPublishTs < policy.minGapHours * 60 * 60 * 1000) {
+      publishResult = { triggered: false, reason: "min_gap_cooldown", min_gap_hours: policy.minGapHours };
+    } else if (queueKey === "global" && todayOvernightCount >= policy.overnightCap) {
+      publishResult = { triggered: false, reason: "overnight_disabled_for_tier", tier: policy.tier, overnight_cap: policy.overnightCap };
     } else {
-      // Slot-aware 3-tier + priority_score picker (with 24h anti-starvation boost)
-      let pickIdx = pickDraftIndexForSlot(list, slotEntry, nowMs);
-      if (pickIdx < 0) pickIdx = 0;
+      let activeQueue = queueKey;
+      let pickIdx = pickDraftIndexForSlot(state[queueKey], slotEntry, nowMs, policy.minScore);
+      // Daytime global fallback when overnight publishing is turned off
+      if (pickIdx < 0 && queueKey === "general" && policy.overnightCap === 0 && state.global.length > 0) {
+        const globIdx = pickDraftIndexForSlot(state.global, slotEntry, nowMs, policy.minScore);
+        if (globIdx >= 0) {
+          activeQueue = "global";
+          pickIdx = globIdx;
+        }
+      }
 
-      const [chosen] = list.splice(pickIdx, 1);
-      if (state.dispatched.includes(chosen.draft_id)) {
-        stateDirty = true;
-        publishResult = { triggered: false, reason: `already dispatched ${chosen.draft_id}` };
+      if (pickIdx < 0) {
+        publishResult = {
+          triggered: false,
+          reason: "no_eligible_draft_above_min_score",
+          queue: queueKey,
+          min_score: policy.minScore,
+        };
       } else {
-        state.dispatched.push(chosen.draft_id);
-        await saveState(env, state);
-        stateDirty = false;
-
-        const ghRes = await triggerGithubPublish(env, chosen.draft_id);
-        if (!ghRes.ok) {
-          // Roll back queue removal so transient GitHub API errors never lose a draft
-          list.unshift(chosen);
-          state.dispatched = state.dispatched.filter((id) => id !== chosen.draft_id);
-          await saveState(env, state);
-          if (chatId) {
-            const errText = (await ghRes.text().catch(() => "")).slice(0, 250);
-            await tgApi(env, "sendMessage", {
-              chat_id: chatId,
-              text: `⚠️ [${kst.slotHHMM} 자동발행 호출 실패 · 큐 복구 완료] HTTP ${ghRes.status}\n초안: ${chosen.draft_id}\n${errText}`,
-            });
-          }
-          publishResult = { triggered: false, rolled_back: true, draft_id: chosen.draft_id, queue: queueKey, slot: kst.slotHHMM };
+        const list = state[activeQueue];
+        const [chosen] = list.splice(pickIdx, 1);
+        if (state.dispatched.includes(chosen.draft_id)) {
+          stateDirty = true;
+          publishResult = { triggered: false, reason: `already dispatched ${chosen.draft_id}` };
         } else {
-          if (chatId) {
-            const label = queueKey === "global" ? "글로벌" : "일반";
-            const tLabel = { major: "대형", mid: "중형", buzz: "화제" }[normalizeTier(chosen)] || "일반";
-            const sc = Number.isFinite(Number(chosen.priority_score)) ? Math.round(Number(chosen.priority_score)) : 50;
-            await tgApi(env, "sendMessage", {
-              chat_id: chatId,
-              text: `⏰ [${kst.slotHHMM} ${label} 자동발행 시작]\n[${tLabel}|${sc}점] ${chosen.title || chosen.draft_id}\n남은 대기: 일반 ${state.general.length}건 · 글로벌 ${state.global.length}건`,
+          state.dispatched.push(chosen.draft_id);
+          await saveState(env, state);
+          stateDirty = false;
+
+          const ghRes = await triggerGithubPublish(env, chosen.draft_id, chosen.user_note || "");
+          if (!ghRes.ok) {
+            // Roll back queue removal so transient GitHub API errors never lose a draft
+            list.unshift(chosen);
+            state.dispatched = state.dispatched.filter((id) => id !== chosen.draft_id);
+            await saveState(env, state);
+            if (chatId) {
+              const errText = (await ghRes.text().catch(() => "")).slice(0, 250);
+              await tgApi(env, "sendMessage", {
+                chat_id: chatId,
+                text: `⚠️ [${kst.slotHHMM} 자동발행 호출 실패 · 큐 복구 완료] HTTP ${ghRes.status}\n초안: ${chosen.draft_id}\n${errText}`,
+              });
+            }
+            publishResult = { triggered: false, rolled_back: true, draft_id: chosen.draft_id, queue: activeQueue, slot: kst.slotHHMM };
+          } else {
+            state.publish_log.push({
+              ts: nowMs,
+              kst_date: todayStr,
+              queue: activeQueue,
+              draft_id: chosen.draft_id,
             });
+            await saveState(env, state);
+            if (chatId) {
+              const label = activeQueue === "global" ? "글로벌" : "일반";
+              const tLabel = { major: "대형", mid: "중형", buzz: "화제" }[normalizeTier(chosen)] || "일반";
+              const sc = Number.isFinite(Number(chosen.priority_score)) ? Math.round(Number(chosen.priority_score)) : 50;
+              await tgApi(env, "sendMessage", {
+                chat_id: chatId,
+                text:
+                  `⏰ [${kst.slotHHMM} ${label} 자동발행 시작] (${todayCount + 1}/${policy.dailyCap})\n` +
+                  `[${tLabel}|${sc}점] ${chosen.title || chosen.draft_id}\n` +
+                  `남은 대기: 일반 ${state.general.length}건 · 글로벌 ${state.global.length}건`,
+              });
+            }
+            publishResult = { triggered: true, draft_id: chosen.draft_id, queue: activeQueue, slot: kst.slotHHMM };
           }
-          publishResult = { triggered: true, draft_id: chosen.draft_id, queue: queueKey, slot: kst.slotHHMM };
         }
       }
     }
   }
 
-  // MacBook-offline Cloud Auto-Fallback: if either queue hits 0, trigger GitHub Actions Gemini 2-Pass
-  let cloudFallback = null;
+  // 48h dry-spell notice (daytime 09:00~21:00 KST only, no forced generation)
+  const kstHour = Number(kst.hhmm.slice(0, 2));
   if (
-    (state.general.length === 0 || state.global.length === 0) &&
-    nowMs - (state.last_cloud_fallback_ms || 0) >= CLOUD_FALLBACK_COOLDOWN_MS
+    !publishResult.triggered &&
+    lastPublishTs > 0 &&
+    nowMs - lastPublishTs >= DRY_ALERT_AFTER_MS &&
+    nowMs - (state.last_dry_alert_ms || 0) >= DRY_ALERT_COOLDOWN_MS &&
+    kstHour >= 9 &&
+    kstHour <= 21
   ) {
-    const fallbackQueue = state.general.length === 0 ? "general" : "global";
-    const fbRes = await triggerGithubCloudFallback(env, fallbackQueue);
-    if (fbRes.ok) {
-      state.last_cloud_fallback_ms = nowMs;
-      await saveState(env, state);
-      stateDirty = false;
-      cloudFallback = { triggered: true, queue: fallbackQueue };
-      if (chatId) {
-        await tgApi(env, "sendMessage", {
-          chat_id: chatId,
-          text:
-            `☁️ [클라우드 자동 보충 시작]\n` +
-            `${fallbackQueue === "global" ? "글로벌" : "일반"} 큐가 0건이라 GitHub Actions(Gemini)에서 대체 초안을 생성·적재합니다.\n` +
-            `(로컬 맥북이 꺼져 있어도 발행이 이어집니다)`,
-        });
-      }
-    } else {
-      cloudFallback = { triggered: false, queue: fallbackQueue, status: fbRes.status };
+    state.last_dry_alert_ms = nowMs;
+    stateDirty = true;
+    if (chatId) {
+      await tgApi(env, "sendMessage", {
+        chat_id: chatId,
+        text: `ℹ️ 최근 48시간 동안 품질 컷오프(${policy.minScore}점) 통과 이슈가 없어 발행을 보류 중입니다.\n(기준 조정: /컷오프 <점수> 또는 수동 요청: /주제 <키워드>)`,
+      });
     }
   }
 
   if (stateDirty) {
     await saveState(env, state);
   }
-  return cloudFallback ? { ...publishResult, cloud_fallback: cloudFallback } : publishResult;
+  return publishResult;
 }
 
 export default {
@@ -539,7 +828,9 @@ export default {
       url.pathname === "/queue/enqueue" ||
       url.pathname === "/queue/enqueue-batch" ||
       url.pathname === "/queue/ack-manual" ||
-      url.pathname === "/queue/config"
+      url.pathname === "/queue/config" ||
+      url.pathname === "/queue/metrics" ||
+      url.pathname === "/queue/manage"
     ) {
       const adminSecret = request.headers.get("X-Admin-Secret") || "";
       if (!env.TELEGRAM_WEBHOOK_SECRET || !timingSafeEqual(adminSecret, env.TELEGRAM_WEBHOOK_SECRET)) {
@@ -561,6 +852,8 @@ export default {
             paused: state.paused,
             start_after_ms: state.start_after_ms,
             start_after_kst: state.start_after_ms ? getKstInfo(state.start_after_ms).dateTimeStr : "",
+            cadence: state.cadence,
+            effective_policy: buildEffectivePolicyResponse(state, nowMs),
             general_count: state.general.length,
             global_count: state.global.length,
             manual_count: state.manual_requests.length,
@@ -569,6 +862,99 @@ export default {
             manual_requests: state.manual_requests,
             now_kst: kst.dateTimeStr,
             next_slot_kst: findNextSlot(kst.hhmm, state.start_after_ms, nowMs),
+          }),
+          { headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      if (request.method === "POST" && url.pathname === "/queue/metrics") {
+        let body;
+        try {
+          body = await request.json();
+        } catch {
+          return new Response("Bad Request", { status: 400 });
+        }
+        const state = await loadState(env);
+        const kst = getKstInfo(nowMs);
+        const updatedKst = String(body?.updated_kst || kst.dateTimeStr);
+        state.cadence = applyMetricsToCadence(
+          state.cadence,
+          body?.median_views,
+          body?.sample_size,
+          updatedKst,
+        );
+        await saveState(env, state);
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            cadence: state.cadence,
+            effective_policy: buildEffectivePolicyResponse(state, nowMs),
+          }),
+          { headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      if (request.method === "POST" && url.pathname === "/queue/manage") {
+        let body;
+        try {
+          body = await request.json();
+        } catch {
+          return new Response("Bad Request", { status: 400 });
+        }
+        const state = await loadState(env);
+        const removeIds = new Set(Array.isArray(body?.remove_ids) ? body.remove_ids.map(String) : []);
+        const updateScores = body?.update_scores && typeof body.update_scores === "object" ? body.update_scores : {};
+        const moveToGeneral = new Set(Array.isArray(body?.move_to_general) ? body.move_to_general.map(String) : []);
+        const removed = [];
+        const updated = [];
+        const moved = [];
+
+        if (removeIds.size > 0) {
+          for (const key of ["general", "global"]) {
+            state[key] = state[key].filter((item) => {
+              if (removeIds.has(String(item.draft_id))) {
+                removed.push(item.draft_id);
+                return false;
+              }
+              return true;
+            });
+          }
+        }
+
+        if (moveToGeneral.size > 0) {
+          const remainingGlobal = [];
+          for (const item of state.global) {
+            if (moveToGeneral.has(String(item.draft_id))) {
+              if (!state.general.some((x) => x.draft_id === item.draft_id)) {
+                state.general.push(item);
+              }
+              moved.push(item.draft_id);
+            } else {
+              remainingGlobal.push(item);
+            }
+          }
+          state.global = remainingGlobal;
+        }
+
+        for (const key of ["general", "global"]) {
+          for (const item of state[key]) {
+            const rawNew = updateScores[String(item.draft_id)];
+            if (rawNew !== undefined && Number.isFinite(Number(rawNew))) {
+              item.priority_score = Math.round(Number(rawNew) * 10) / 10;
+              updated.push({ draft_id: item.draft_id, priority_score: item.priority_score });
+            }
+          }
+        }
+
+        await saveState(env, state);
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            removed,
+            moved,
+            updated,
+            general_count: state.general.length,
+            global_count: state.global.length,
           }),
           { headers: { "Content-Type": "application/json" } },
         );
@@ -798,6 +1184,13 @@ export default {
 
     if (action === "approve") {
       const state = await loadState(env);
+      const queuedItem =
+        state.general.find((x) => x.draft_id === draftId) ||
+        state.global.find((x) => x.draft_id === draftId);
+      const userNote = queuedItem?.user_note || "";
+      const kst = getKstInfo(nowMs);
+      const todayStr = kst.dateTimeStr.slice(0, 10);
+      const itemQueue = state.global.some((x) => x.draft_id === draftId) ? "global" : "general";
       removeDraftFromState(state, draftId);
       if (!state.dispatched.includes(draftId)) {
         state.dispatched.push(draftId);
@@ -810,8 +1203,15 @@ export default {
         text: "승인 확인! 즉시 발행을 시작합니다.",
       });
 
-      const ghRes = await triggerGithubPublish(env, draftId);
+      const ghRes = await triggerGithubPublish(env, draftId, userNote);
       if (ghRes.ok) {
+        state.publish_log.push({
+          ts: nowMs,
+          kst_date: todayStr,
+          queue: itemQueue,
+          draft_id: draftId,
+        });
+        await saveState(env, state);
         await tgApi(env, "sendMessage", {
           chat_id: chatId,
           text: `🚀 승인 확인! 스레드(@issue.balance) 즉시 발행을 시작했습니다.\n(초안 ID: ${draftId}, 약 20~40초 소요)`,

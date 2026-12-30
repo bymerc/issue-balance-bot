@@ -43,12 +43,14 @@ from issue_selector import (  # noqa: E402
     validate_card_field_lengths,
     validate_category_fit,
     validate_threads_caption,
+    validate_title_variety,
 )
 
 KST = timezone(timedelta(hours=9))
 DEFAULT_WORKER_URL = "https://issue-balance-telegram-webhook.bymerc-issue-balance.workers.dev"
-TARGET_GENERAL = 8
-TARGET_GLOBAL = 3
+TARGET_GENERAL = 3
+TARGET_GLOBAL = 1
+DEFAULT_MIN_PUBLISH_SCORE = 56.0
 
 CATEGORY_TO_TAG = {
     "정치": "시사이슈",
@@ -113,14 +115,23 @@ def fetch_queue_status() -> dict[str, Any]:
     eff_gen = gen_cnt + inc_gen
     eff_glob = glob_cnt + inc_glob
     manual_reqs = data.get("manual_requests") or []
+    eff_policy = data.get("effective_policy") or {}
+    min_publish_score = float(eff_policy.get("min_score", DEFAULT_MIN_PUBLISH_SCORE))
+    overnight_cap = int(eff_policy.get("overnight_cap", 0))
+    daily_cap = int(eff_policy.get("daily_cap", 2))
     data["manual_count"] = len(manual_reqs)
     data["effective_general_count"] = eff_gen
     data["effective_global_count"] = eff_glob
+    data["min_publish_score"] = min_publish_score
+    data["overnight_cap"] = overnight_cap
+    data["daily_cap"] = daily_cap
     data["need_general"] = max(0, TARGET_GENERAL - eff_gen)
-    data["need_global"] = max(0, TARGET_GLOBAL - eff_glob)
-    # Quota-efficient batch trigger with large buffer for MacBook portability:
-    # immediate for manual topics, or batch-fill when general <= 4 or global <= 1
-    data["should_refill"] = (len(manual_reqs) > 0) or ((not data.get("paused", False)) and (eff_gen <= 4 or eff_glob <= 1))
+    data["need_global"] = 0 if (overnight_cap == 0 and eff_glob >= 1) else max(0, TARGET_GLOBAL - eff_glob)
+    # Refill only when queue is genuinely low; do not force-fill when quality cutoff isn't met
+    data["should_refill"] = (len(manual_reqs) > 0) or (
+        (not data.get("paused", False))
+        and (eff_gen <= 1 or (overnight_cap > 0 and eff_glob == 0))
+    )
     return data
 
 
@@ -220,9 +231,15 @@ def cmd_collect(args: argparse.Namespace) -> None:
             seen_b.add(label)
             blocked_summary.append(f"{row.get('date', '')} | {row.get('category', '')} | {label}")
 
+    min_publish_score = float(q_status.get("min_publish_score", DEFAULT_MIN_PUBLISH_SCORE))
+    below_floor_note = (
+        f"품질 컷오프 {min_publish_score:g}점 미달 이슈는 억지로 생성하지 말고 건너뛰세요."
+    )
     bundle = {
         "mode": args.mode,
         "collected_kst": datetime.now(KST).strftime("%Y-%m-%d %H:%M"),
+        "min_publish_score": min_publish_score,
+        "below_floor_note": below_floor_note,
         "collection_stats": collection_stats,
         "category_counts_recent": counts,
         "track_counts_recent": track_counts,
@@ -247,6 +264,8 @@ def cmd_collect(args: argparse.Namespace) -> None:
         "mode": args.mode,
         "collected_kst": bundle["collected_kst"],
         "bundle_path": str(out_path),
+        "min_publish_score": min_publish_score,
+        "below_floor_note": below_floor_note,
         "collection_stats": collection_stats,
         "category_counts_recent": counts,
         "track_counts_recent": track_counts,
@@ -356,8 +375,9 @@ def cmd_validate_and_push(args: argparse.Namespace) -> None:
     if data.get("pollOptionB"):
         data["pollOptionB"] = str(data["pollOptionB"]).strip()[:25]
 
-    # 2b. Hard caption policy & anti-repetition validator
+    # 2b. Hard caption policy, anti-repetition & title variety validators
     recent_captions: list[str] = []
+    recent_titles: list[str] = []
     arch_dir = ROOT / "drafts" / "archive"
     if arch_dir.exists():
         for p in sorted(arch_dir.glob("*.json"), key=lambda x: x.stat().st_mtime)[-8:]:
@@ -366,6 +386,9 @@ def cmd_validate_and_push(args: argparse.Namespace) -> None:
                 c = str(m.get("caption") or (m.get("vs_json") or {}).get("threadsCaption") or "").strip()
                 if c:
                     recent_captions.append(c)
+                t = str((m.get("vs_json") or {}).get("s1Title") or "").strip()
+                if t:
+                    recent_titles.append(t)
             except Exception:
                 continue
     hist_path = ROOT / "data" / "posted_history.json"
@@ -375,25 +398,40 @@ def cmd_validate_and_push(args: argparse.Namespace) -> None:
                 c = str(row.get("caption") or "").strip()
                 if c and c not in recent_captions:
                     recent_captions.append(c)
+                t = str(row.get("title") or "").strip()
+                if t and t not in recent_titles:
+                    recent_titles.append(t)
         except Exception:
             pass
     if not args.skip_caption_check:
         cap_issues = validate_threads_caption(data.get("threadsCaption", ""), recent_captions=recent_captions)
+        cap_issues.extend(validate_title_variety(data.get("s1Title", ""), recent_titles=recent_titles))
         if cap_issues:
             print("CAPTION_POLICY_REJECTED:", file=sys.stderr)
             for ci in cap_issues:
                 print(f"  - {ci}", file=sys.stderr)
             raise SystemExit(5)
 
+    # 2c. Quality floor gate (skip low-score filler unless manual/update override)
+    q_status_cache: dict[str, Any] = {}
+    try:
+        q_status_cache = fetch_queue_status()
+    except Exception:
+        q_status_cache = {}
+    min_publish_score = float(q_status_cache.get("min_publish_score", DEFAULT_MIN_PUBLISH_SCORE))
+    if not args.allow_update and not args.force_score and float(data["priorityScore"]) < min_publish_score:
+        print(
+            f"BELOW_QUALITY_FLOOR: score={data['priorityScore']:.1f} < min_publish_score={min_publish_score:.1f} "
+            f"for '{data['s1Title']}'. Skip publishing weak issues or pass --force-score for manual /주제.",
+            file=sys.stderr,
+        )
+        raise SystemExit(6)
+
     # 3. Unified compound/concept-aware external duplicate check (posted, 5d archive, live KV queue)
     if not args.allow_update:
         posted = load_posted_history(ROOT / "data" / "posted_history.json", limit=60)
         recent_drafts = load_recent_archive_drafts(ROOT / "drafts" / "archive", days=5)
-        try:
-            qs = fetch_queue_status()
-            queued = list(qs.get("general", [])) + list(qs.get("global", []))
-        except Exception:
-            queued = []
+        queued = list(q_status_cache.get("general", [])) + list(q_status_cache.get("global", []))
         dup, dup_score, dup_shared = find_similar_record(
             issue_cluster,
             data["s1Title"],
@@ -590,6 +628,7 @@ def main() -> None:
     p_val.add_argument("--json", required=True)
     p_val.add_argument("--queue", choices=["general", "global"], default="general")
     p_val.add_argument("--allow-update", action="store_true")
+    p_val.add_argument("--force-score", action="store_true")
     p_val.add_argument("--skip-internal-check", action="store_true")
     p_val.add_argument("--skip-caption-check", action="store_true")
     p_val.add_argument("--no-push", action="store_true")

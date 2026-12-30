@@ -223,9 +223,32 @@ CAPTION_STYLES: list[tuple[str, str]] = [
 
 CAPTION_FORBIDDEN_RE = re.compile(
     r"(\[VS\s*뉴스\]|옆으로\s*넘겨|어느\s*쪽\s*논리에\s*더\s*공감|좋아요|팔로우|"
-    r"댓글\s*(남겨|달아|로\s*알려)|공유해|리포스트|https?://|(?:^|\s)#\S+)",
+    r"댓글\s*(남겨|달아|로\s*알려)|공유해|리포스트|https?://|(?:^|\s)#\S+|"
+    r"팽팽히\s*맞서는\s*가운데|양측의\s*입장을\s*정리했습니다|"
+    r"저도\s*(?:어제|매번|요즘|항상)|개인적으로\s*저도|솔직히\s*저도)",
     re.IGNORECASE,
 )
+
+MECHANICAL_TITLE_SUFFIXES: tuple[str, ...] = (
+    "타당할까?",
+    "해야 할까?",
+    "어떻게 될까?",
+    "맞을까?",
+)
+
+
+def validate_title_variety(title: str, recent_titles: list[str] | None = None) -> list[str]:
+    """Reject consecutive repetition of mechanical question-ending title patterns."""
+    t = (title or "").strip()
+    if not t:
+        return []
+    matched_suffix = next((s for s in MECHANICAL_TITLE_SUFFIXES if t.endswith(s)), "")
+    if not matched_suffix:
+        return []
+    recents = [str(r or "").strip() for r in (recent_titles or []) if str(r or "").strip()][-2:]
+    if any(r.endswith(matched_suffix) for r in recents):
+        return [f"최근 2건 제목과 동일한 기계적 어미('{matched_suffix}')가 연속 반복됩니다. 평서형·대비형 제목으로 변경하세요."]
+    return []
 
 
 def route_active_topic_tag(
