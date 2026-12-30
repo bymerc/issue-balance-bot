@@ -26,10 +26,15 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 from collect_news import (  # noqa: E402
     CATEGORIES,
-    collect_articles,
+    collect_articles_with_pool,
     collect_issue_context,
     load_posted_history,
     load_recent_archive_drafts,
+)
+from issue_selector import (  # noqa: E402
+    detect_internal_duplications,
+    find_similar_record,
+    validate_category_fit,
 )
 
 KST = timezone(timedelta(hours=9))
@@ -50,20 +55,6 @@ REQUIRED_FIELDS = (
     "s2Topic2", "s2T2LeftText", "s2T2RightText",
     "s3ThirdLabel", "s3ThirdPoints", "s3Dissent", "s3Schedule",
 )
-
-STOPWORDS = {
-    "정부", "국회", "추진", "개편", "논란", "공방", "이슈", "발표", "검토",
-    "방침", "관련", "대한", "위해", "두고", "대해", "오늘", "최근", "한국",
-    "국내", "문제", "우려", "반대", "찬성", "입장", "주장", "지적", "제기",
-    "필요", "가능", "수준", "기준", "상황", "계획", "예정", "방안", "대응",
-    "향후", "추가", "보완", "개선", "유지", "확대", "축소", "강화", "완화",
-    "도입", "시행", "적용", "논의", "평가", "효과",
-}
-PARTICLE_SUFFIX_RE = re.compile(
-    r"(에서는|으로는|에서도|부터는|까지는|이라고|이라는|에서|으로|에게|까지|부터|보다|처럼|은|는|이|가|을|를|의|에|로|와|과|도|만|측)$"
-)
-NUMBER_TOKEN_RE = re.compile(r"\d+(?:[.,]\d+)?\s*(?:조|억|천만|백만|만|천|%|명|개|건|년|개월|일|원|배)?")
-
 
 def _load_dotenv() -> dict[str, str]:
     env_path = ROOT / ".env"
@@ -121,83 +112,6 @@ def fetch_queue_status() -> dict[str, Any]:
     return data
 
 
-def _extract_keywords(text: str) -> set[str]:
-    cleaned = re.sub(r"[^0-9A-Za-z가-힣\s]", " ", text or "")
-    out: set[str] = set()
-    for raw in cleaned.split():
-        tok = PARTICLE_SUFFIX_RE.sub("", raw.lower().strip())
-        if len(tok) >= 2 and tok not in STOPWORDS and not tok.isdigit():
-            out.add(tok)
-    return out
-
-
-def _char_bigrams(text: str) -> set[str]:
-    compact = re.sub(r"[^0-9A-Za-z가-힣]", "", (text or "").lower())
-    return {compact[i : i + 2] for i in range(len(compact) - 1)} if len(compact) >= 2 else set()
-
-
-def _jaccard(a: set[str], b: set[str]) -> float:
-    return len(a & b) / len(a | b) if a and b else 0.0
-
-
-def _extract_number_tokens(text: str) -> set[str]:
-    out: set[str] = set()
-    for m in NUMBER_TOKEN_RE.findall(text or ""):
-        norm = re.sub(r"\s+", "", m).lower()
-        if re.fullmatch(r"0?[1-3]", norm) or re.fullmatch(r"20\d{2}년?", norm):
-            continue
-        out.add(norm)
-    return out
-
-
-def detect_internal_duplications(data: dict[str, Any]) -> list[str]:
-    warnings: list[str] = []
-    s1_left = f"{data.get('s1LeftQuote', '')} {data.get('s1LeftSub', '')}"
-    s1_right = f"{data.get('s1RightQuote', '')} {data.get('s1RightSub', '')}"
-    s1_all = f"{data.get('s1Fact', '')} {s1_left} {s1_right}"
-    s2_t1_l = data.get("s2T1LeftText", "")
-    s2_t1_r = data.get("s2T1RightText", "")
-    s2_t2_l = data.get("s2T2LeftText", "")
-    s2_t2_r = data.get("s2T2RightText", "")
-    s2_t1 = f"{data.get('s2Topic1', '')} {s2_t1_l} {s2_t1_r}"
-    s2_t2 = f"{data.get('s2Topic2', '')} {s2_t2_l} {s2_t2_r}"
-    s2_all = f"{s2_t1} {s2_t2}"
-    s3_third = data.get("s3ThirdPoints", "")
-    s3_dissent = data.get("s3Dissent", "")
-
-    def _chk(la: str, ta: str, lb: str, tb: str, min_s: int = 3, min_j: float = 0.28) -> None:
-        nums = _extract_number_tokens(ta) & _extract_number_tokens(tb)
-        if nums:
-            warnings.append(f"{la}↔{lb} 동일 수치 반복({', '.join(sorted(nums))})")
-        ka, kb = _extract_keywords(ta), _extract_keywords(tb)
-        sh = ka & kb
-        if len(sh) >= min_s or (len(sh) >= 2 and _jaccard(ka, kb) >= min_j):
-            warnings.append(f"{la}↔{lb} 핵심어 중복({', '.join(sorted(sh))})")
-
-    _chk("1장찬성", s1_left, "2장쟁점1찬성", s2_t1_l)
-    _chk("1장찬성", s1_left, "2장쟁점2찬성", s2_t2_l)
-    _chk("1장반대", s1_right, "2장쟁점1반대", s2_t1_r)
-    _chk("1장반대", s1_right, "2장쟁점2반대", s2_t2_r)
-    _chk("2장쟁점1", s2_t1, "2장쟁점2", s2_t2, min_s=4, min_j=0.32)
-    _chk("3장제3주체", s3_third, "3장추가변수", s3_dissent)
-    _chk("1장", s1_all, "3장추가변수", s3_dissent, min_s=4, min_j=0.30)
-    _chk("2장", s2_all, "3장제3주체", s3_third, min_s=4, min_j=0.30)
-    return warnings
-
-
-def _find_duplicate_match(issue_cluster: str, title: str, records: list[dict[str, Any]]) -> dict[str, Any] | None:
-    cand_kws = _extract_keywords(f"{issue_cluster} {title}")
-    cand_bg = _char_bigrams(issue_cluster or title)
-    for rec in records:
-        rc = (rec.get("issue_cluster") or "").strip()
-        rt = (rec.get("title") or "").strip()
-        rkws = _extract_keywords(f"{rc} {rt}")
-        shared = cand_kws & rkws
-        if len(shared) >= 2 or _jaccard(cand_kws, rkws) >= 0.35 or max(_jaccard(cand_bg, _char_bigrams(rc)), _jaccard(cand_bg, _char_bigrams(rt))) >= 0.42:
-            return rec
-    return None
-
-
 def cmd_status(_args: argparse.Namespace) -> None:
     print(json.dumps(fetch_queue_status(), ensure_ascii=False, indent=2))
 
@@ -227,7 +141,20 @@ def cmd_collect(args: argparse.Namespace) -> None:
         q_status = {"general": [], "global": [], "general_count": 0, "global_count": 0}
 
     queued_items = list(q_status.get("general", [])) + list(q_status.get("global", []))
-    articles = collect_articles(max_per_feed=6, lookback_hours=30, max_total=52, topic_mode=args.mode)
+    collected = collect_articles_with_pool(
+        max_per_feed=6,
+        lookback_hours=30,
+        max_total=52,
+        topic_mode=args.mode,
+        posted_history=posted,
+        recent_drafts=recent_drafts,
+        queued_items=queued_items,
+    )
+    articles = collected["articles"]
+    full_pool = collected["full_pool"]
+    recommended_issues = collected["recommended_issues"]
+    filtered_blocked = collected["filtered_blocked"]
+    collection_stats = collected["stats"]
 
     # Category counts over last 8 posted + queued items
     counts = {c: 0 for c in CATEGORIES}
@@ -238,7 +165,7 @@ def cmd_collect(args: argparse.Namespace) -> None:
 
     # Ultra-compact 1-line headline list to minimize Ultra quota tokens
     compact_lines = [
-        f"[{a['category']}|{a['outlet']}] {a['title']}" + (f" — {a['summary'][:90]}" if a.get("summary") else "")
+        f"[{a['category']}|{a['group']}|{a['outlet']}] {a['title']}" + (f" — {a['summary'][:90]}" if a.get("summary") else "")
         for a in articles
     ]
     blocked_summary = []
@@ -252,21 +179,28 @@ def cmd_collect(args: argparse.Namespace) -> None:
     bundle = {
         "mode": args.mode,
         "collected_kst": datetime.now(KST).strftime("%Y-%m-%d %H:%M"),
+        "collection_stats": collection_stats,
         "category_counts_recent": counts,
+        "recommended_issues": recommended_issues,
+        "filtered_blocked": filtered_blocked,
         "blocked_issues": blocked_summary,
         "headlines": compact_lines,
         "raw_articles": articles,
+        "full_pool": full_pool,
     }
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(bundle, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    # Print compact prompt-friendly digest to stdout (no raw_articles bloat!)
+    # Print compact prompt-friendly digest to stdout (no full_pool/raw_articles bloat!)
     digest = {
         "mode": args.mode,
         "collected_kst": bundle["collected_kst"],
         "bundle_path": str(out_path),
+        "collection_stats": collection_stats,
         "category_counts_recent": counts,
+        "recommended_issues": recommended_issues,
+        "filtered_blocked": filtered_blocked,
         "blocked_issues": blocked_summary,
         "headlines": compact_lines,
     }
@@ -276,7 +210,8 @@ def cmd_collect(args: argparse.Namespace) -> None:
 def cmd_search(args: argparse.Namespace) -> None:
     base_articles: list[dict[str, Any]] = []
     if args.bundle and Path(args.bundle).exists():
-        base_articles = json.loads(Path(args.bundle).read_text(encoding="utf-8")).get("raw_articles", [])
+        bundle_data = json.loads(Path(args.bundle).read_text(encoding="utf-8"))
+        base_articles = bundle_data.get("full_pool") or bundle_data.get("raw_articles") or []
 
     dossier = collect_issue_context(
         search_queries=args.queries,
@@ -284,12 +219,14 @@ def cmd_search(args: argparse.Namespace) -> None:
         base_articles=base_articles,
         max_articles=12,
         max_per_outlet=2,
+        fetch_snippets=True,
     )
     compact = [
         {
             "outlet": a.get("outlet", a.get("source", "")),
+            "group": a.get("group", ""),
             "title": a.get("title", ""),
-            "summary": a.get("summary", "")[:180],
+            "summary": a.get("summary", "")[:450],
             "url": a.get("link", ""),
             "published_kst": a.get("published_kst", ""),
         }
@@ -309,11 +246,18 @@ def cmd_validate_and_push(args: argparse.Namespace) -> None:
         print(f"VALIDATION_ERROR: Missing required fields: {missing}", file=sys.stderr)
         raise SystemExit(2)
 
-    # 2. Enforce fixed editorial fields (Pro/Con standardized)
+    # 2. Enforce fixed editorial fields (Pro/Con standardized + domain category guard)
     category = data.get("category", "")
     if category not in CATEGORIES:
         category = "IT·생활·국제" if args.queue == "global" else "사회·교육·노동"
     issue_cluster = str(data.get("issueCluster") or data.get("s1Title", "")).strip()
+    if args.queue != "global":
+        category = validate_category_fit(
+            category,
+            title=str(data.get("s1Title", "")),
+            issue_cluster=issue_cluster,
+            summary_text=str(data.get("s1Fact", "")),
+        )
 
     data["s1Badge"] = "VS 뉴스 · 한눈에 보기"
     data["footer"] = "판단은 독자의 몫"
@@ -329,7 +273,7 @@ def cmd_validate_and_push(args: argparse.Namespace) -> None:
     if not data.get("threadsTopicTag"):
         data["threadsTopicTag"] = CATEGORY_TO_TAG.get(category, "시사")
 
-    # 3. External duplicate check (against posted, recent 5d archive, live KV queue)
+    # 3. Unified compound/concept-aware external duplicate check (posted, 5d archive, live KV queue)
     if not args.allow_update:
         posted = load_posted_history(ROOT / "data" / "posted_history.json", limit=30)
         recent_drafts = load_recent_archive_drafts(ROOT / "drafts" / "archive", days=5)
@@ -338,10 +282,15 @@ def cmd_validate_and_push(args: argparse.Namespace) -> None:
             queued = list(qs.get("general", [])) + list(qs.get("global", []))
         except Exception:
             queued = []
-        dup = _find_duplicate_match(issue_cluster, data["s1Title"], posted + recent_drafts + queued)
+        dup, dup_score, dup_shared = find_similar_record(
+            issue_cluster,
+            data["s1Title"],
+            posted + recent_drafts + queued,
+        )
         if dup:
             print(
-                f"DUPLICATE_BLOCKED: '{issue_cluster}' overlaps with '{dup.get('issue_cluster') or dup.get('title')}' ({dup.get('date', '')}). "
+                f"DUPLICATE_BLOCKED: '{issue_cluster}' overlaps with '{dup.get('issue_cluster') or dup.get('title')}' "
+                f"({dup.get('date', '')}, score={dup_score:.2f}, shared={sorted(dup_shared)}). "
                 f"Pick a different topic or pass --allow-update only for a major material update.",
                 file=sys.stderr,
             )

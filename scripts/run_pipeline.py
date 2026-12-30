@@ -12,7 +12,7 @@ from pathlib import Path
 
 import requests
 
-from collect_news import collect_articles, load_posted_history, load_recent_archive_drafts
+from collect_news import collect_articles_with_pool, load_posted_history, load_recent_archive_drafts
 from render_cards import render_three_slides
 from summarize_2pass import generate_vs_news_json
 from telegram_bot import (
@@ -102,7 +102,14 @@ def run() -> None:
     posted_history = load_posted_history(history_path)
     recent_drafts = load_recent_archive_drafts(ROOT / "drafts" / "archive", days=5)
 
-    articles = collect_articles()
+    collected = collect_articles_with_pool(
+        posted_history=posted_history,
+        recent_drafts=recent_drafts,
+    )
+    articles = collected["articles"]
+    full_pool = collected["full_pool"]
+    trending_clusters = collected["recommended_issues"]
+    print(f"[Collect] stats={json.dumps(collected['stats'], ensure_ascii=False)}")
     if not articles:
         raise RuntimeError("No recent news articles collected from RSS feeds.")
 
@@ -111,6 +118,8 @@ def run() -> None:
         posted_history,
         manual_topic=manual_topic,
         recent_drafts=recent_drafts,
+        full_pool=full_pool,
+        trending_clusters=trending_clusters,
     )
 
     draft_dir = ROOT / "drafts" / "latest"

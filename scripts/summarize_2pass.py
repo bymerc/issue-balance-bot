@@ -13,6 +13,14 @@ from google.genai import errors as genai_errors
 from google.genai import types
 
 from collect_news import CATEGORIES, collect_issue_context
+from issue_selector import (
+    HARD_COOLDOWN_HOURS,
+    detect_internal_duplications,
+    find_similar_record as _selector_find_similar,
+    has_milestone_hint as _selector_has_milestone,
+    parse_kst_date as _parse_kst_date,
+    validate_category_fit,
+)
 
 KST = timezone(timedelta(hours=9))
 MODEL_NAME = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
@@ -29,27 +37,6 @@ CATEGORY_TO_TAG = {
     "IT·생활·국제": "시사",
 }
 
-HARD_COOLDOWN_HOURS = 48
-BREAKING_MILESTONE_HINTS = (
-    "선고", "인용", "기각", "가결", "부결", "통과", "철회", "폐기",
-    "타결", "합의", "확정", "파업", "휴진", "구속", "기소", "사퇴", "파면",
-)
-
-STOPWORDS = {
-    "정부", "국회", "추진", "개편", "논란", "공방", "이슈", "발표", "검토",
-    "방침", "관련", "대한", "위해", "두고", "대해", "오늘", "최근", "한국",
-    "국내", "문제", "우려", "반대", "찬성", "입장", "주장", "지적", "제기",
-    "필요", "가능", "수준", "기준", "상황", "계획", "예정", "방안", "대응",
-    "측은", "에서는", "한다는", "이라는", "된다는", "있다는", "없다는", "것으로",
-    "위해서", "따르면", "가운데", "향후", "추가", "보완", "개선", "유지", "확대",
-    "축소", "강화", "완화", "도입", "시행", "적용", "논의", "평가", "효과",
-}
-
-PARTICLE_SUFFIX_RE = re.compile(
-    r"(에서는|으로는|에서도|부터는|까지는|이라고|이라는|에서|으로|에게|까지|부터|보다|처럼|으로|은|는|이|가|을|를|의|에|로|와|과|도|만|측)$"
-)
-NUMBER_TOKEN_RE = re.compile(r"\d+(?:[.,]\d+)?\s*(?:조|억|천만|백만|만|천|%|명|개|건|년|개월|일|원|배)?")
-
 SELECT_ISSUE_SYSTEM = """당신은 한국 중립 시사 채널 '이슈밸(@issue.balance)'의 데스크 편집장입니다.
 균형 수집된 최신 기사 목록에서 오늘 독자들이 가장 관심 가질 만한 **새로운 찬반(VS) 핵심 이슈 1건**을 선정하세요.
 
@@ -62,7 +49,9 @@ SELECT_ISSUE_SYSTEM = """당신은 한국 중립 시사 채널 '이슈밸(@issue
 3. 4개 분야 균형 유지 (정치 / 경제·부동산 / 사회·교육·노동 / IT·생활·국제):
    - 특정 분야(특히 정치)에 쏠리지 않고 4개 분야가 전체적으로 비슷한 비중이 되도록 선정하세요.
    - 화제성이 비슷한 이슈가 여러 개라면, **직전 발행 카테고리와 다른 분야** 및 **최근 발행 횟수가 적은 분야**를 우선 선택합니다.
-4. 단신·가십·단순 사건사고 제외: 정책·제도·사회적 가치·시장 이해관계가 맞붙는 이슈를 고르세요.
+4. 단신·가십·단순 사건사고·이미 종결된 합의 뉴스 제외: 정책·제도·사회적 가치·시장 이해관계가 현재 맞붙고 있는 찬반(VS) 이슈를 고르세요.
+5. 추천 후보 우선 검토 및 카테고리 정직 분류: 입력으로 제공되는 `[5축 평가 추천 후보 이슈]`(중복 사전 차단 + 화제성·찬반적합도·신선도·근거풍부도·균형 점수 반영)를 우선 검토하되, 카테고리 균형을 맞추려고 경제 이슈를 사회로 억지 분류하는 등 카테고리를 왜곡하지 마세요.
+6. 해외 원문 기사 포함 시: 영문 기사(BBC, CNBC, Reuters, TechCrunch 등)가 포함돼 있더라도 한국 독자가 이해하기 쉬운 자연스럽고 건조한 한국어로 정리하세요.
 
 반드시 아래 JSON만 출력하세요:
 {
@@ -115,6 +104,7 @@ PASS1_SYSTEM = """당신은 한국 중립 시사 채널 '이슈밸(@issue.balanc
 5. 변동 수치 기준시점 병기: 진행 중인 변동 수치(인원, 비율, 조사 결과 등)는 반드시 기준 시점을 괄호로 병기합니다. 예: 49개 대학 결의(29일 오전 기준)
 6. 환각 절대 금지: 제공된 기사 목록에 없는 수치, 날짜, 인용구, 인명, 단체명을 절대 지어내지 마세요.
 7. 다매체 출처: sourceUrls에는 가능하면 **서로 다른 언론사 2~4곳**의 기사 URL을 골고루 담으세요.
+8. 해외 원문 기사 포함 시: 영문 원문 기사(BBC, CNBC, Reuters, TechCrunch, TheVerge 등)는 핵심 팩트와 수치를 정확히 번역해 자연스러운 건조체 한국어로 작성하세요.
 
 반드시 아래 JSON 스키마만 출력하세요:
 {
@@ -204,90 +194,14 @@ def _call_with_retry(
     raise RuntimeError("Gemini generation failed with no model available.")
 
 
-def _extract_keywords(text: str) -> set[str]:
-    """Extract normalized meaningful Korean/alphanumeric keywords for duplicate checks."""
-    cleaned = re.sub(r"[^0-9A-Za-z가-힣\s]", " ", text or "")
-    tokens: set[str] = set()
-    for raw in cleaned.split():
-        tok = PARTICLE_SUFFIX_RE.sub("", raw.lower().strip())
-        if len(tok) < 2 or tok in STOPWORDS or tok.isdigit():
-            continue
-        tokens.add(tok)
-    return tokens
-
-
-def _char_bigrams(text: str) -> set[str]:
-    compact = re.sub(r"[^0-9A-Za-z가-힣]", "", (text or "").lower())
-    if len(compact) < 2:
-        return set()
-    return {compact[i : i + 2] for i in range(len(compact) - 1)}
-
-
-def _jaccard(a: set[str], b: set[str]) -> float:
-    if not a or not b:
-        return 0.0
-    return len(a & b) / len(a | b)
-
-
-def _extract_number_tokens(text: str) -> set[str]:
-    out: set[str] = set()
-    for m in NUMBER_TOKEN_RE.findall(text or ""):
-        norm = re.sub(r"\s+", "", m).lower()
-        # Ignore trivial single-digit ordering markers like "1", "2", "01", "02"
-        if re.fullmatch(r"0?[1-3]", norm):
-            continue
-        # Ignore standalone calendar years like "2026"
-        if re.fullmatch(r"20\d{2}년?", norm):
-            continue
-        out.add(norm)
-    return out
-
-
-def _parse_kst_date(date_str: str) -> datetime | None:
-    s = (date_str or "").strip()
-    for fmt in ("%Y-%m-%d %H:%M", "%Y-%m-%d"):
-        try:
-            return datetime.strptime(s, fmt).replace(tzinfo=KST)
-        except ValueError:
-            continue
-    return None
-
-
 def find_similar_record(
     picked: dict[str, Any],
     records: list[dict[str, Any]],
 ) -> tuple[dict[str, Any] | None, float, set[str]]:
-    """Find the most similar historical/archived record to a Stage-1 candidate issue."""
+    """Find the most similar historical/archived record using unified compound/concept matcher."""
     cand_cluster = (picked.get("issue_cluster") or "").strip()
-    cand_kws = _extract_keywords(
-        f"{cand_cluster} {' '.join(picked.get('match_keywords') or [])}"
-    )
-    cand_bg = _char_bigrams(cand_cluster)
-
-    best_rec: dict[str, Any] | None = None
-    best_score = 0.0
-    best_shared: set[str] = set()
-
-    for rec in records:
-        rec_cluster = (rec.get("issue_cluster") or "").strip()
-        rec_title = (rec.get("title") or "").strip()
-        rec_kws = _extract_keywords(f"{rec_cluster} {rec_title}")
-        rec_bg = _char_bigrams(rec_cluster or rec_title)
-
-        shared = cand_kws & rec_kws
-        kw_jac = _jaccard(cand_kws, rec_kws)
-        bg_jac = _jaccard(cand_bg, rec_bg)
-        title_bg_jac = _jaccard(cand_bg, _char_bigrams(rec_title))
-        max_bg = max(bg_jac, title_bg_jac)
-
-        is_hit = len(shared) >= 2 or kw_jac >= 0.35 or max_bg >= 0.42
-        score = max(kw_jac, max_bg, min(1.0, len(shared) * 0.3))
-        if is_hit and score > best_score:
-            best_rec = rec
-            best_score = score
-            best_shared = shared
-
-    return best_rec, best_score, best_shared
+    cand_kws_str = " ".join(picked.get("match_keywords") or [])
+    return _selector_find_similar(cand_cluster, cand_kws_str, records)
 
 
 def _has_milestone_hint(picked: dict[str, Any], articles: list[dict[str, Any]]) -> bool:
@@ -297,7 +211,7 @@ def _has_milestone_hint(picked: dict[str, Any], articles: list[dict[str, Any]]) 
         t = art.get("title", "")
         if kws and any(k in t.lower() for k in kws):
             text_pool += " " + t
-    return any(hint in text_pool for hint in BREAKING_MILESTONE_HINTS)
+    return _selector_has_milestone(text_pool)
 
 
 def verify_material_update(
@@ -421,57 +335,6 @@ def evaluate_external_duplicate(
     }
 
 
-def detect_internal_duplications(data: dict[str, Any]) -> list[str]:
-    """Scan Slide 1/2/3 fields for repeated stats, numbers, or overlapping phrases."""
-    warnings: list[str] = []
-
-    s1_left = f"{data.get('s1LeftQuote', '')} {data.get('s1LeftSub', '')}"
-    s1_right = f"{data.get('s1RightQuote', '')} {data.get('s1RightSub', '')}"
-    s1_all = f"{data.get('s1Fact', '')} {s1_left} {s1_right}"
-
-    s2_t1_left = data.get("s2T1LeftText", "")
-    s2_t1_right = data.get("s2T1RightText", "")
-    s2_t2_left = data.get("s2T2LeftText", "")
-    s2_t2_right = data.get("s2T2RightText", "")
-    s2_t1 = f"{data.get('s2Topic1', '')} {s2_t1_left} {s2_t1_right}"
-    s2_t2 = f"{data.get('s2Topic2', '')} {s2_t2_left} {s2_t2_right}"
-    s2_all = f"{s2_t1} {s2_t2}"
-
-    s3_third = data.get("s3ThirdPoints", "")
-    s3_dissent = data.get("s3Dissent", "")
-
-    def _check_pair(label_a: str, text_a: str, label_b: str, text_b: str, min_shared: int = 3, min_jac: float = 0.30) -> None:
-        shared_nums = _extract_number_tokens(text_a) & _extract_number_tokens(text_b)
-        if shared_nums:
-            warnings.append(
-                f"{label_a}과(와) {label_b}에 동일한 구체 수치({', '.join(sorted(shared_nums))})가 반복됨 — 한 곳(주로 2장)에만 배치하세요."
-            )
-        kws_a = _extract_keywords(text_a)
-        kws_b = _extract_keywords(text_b)
-        shared_kws = kws_a & kws_b
-        jac = _jaccard(kws_a, kws_b)
-        if len(shared_kws) >= min_shared or (len(shared_kws) >= 2 and jac >= min_jac):
-            warnings.append(
-                f"{label_a}과(와) {label_b}의 핵심 표현이 중복됨({', '.join(sorted(shared_kws))}) — 1장은 큰 방향, 2장은 구체 근거, 3장은 새 관점으로 역할을 분리하세요."
-            )
-
-    # 1) Slide 1 <-> Slide 2 (same side recycling)
-    _check_pair("1장 찬성(s1Left)", s1_left, "2장 쟁점1 찬성(s2T1LeftText)", s2_t1_left, min_shared=3, min_jac=0.28)
-    _check_pair("1장 찬성(s1Left)", s1_left, "2장 쟁점2 찬성(s2T2LeftText)", s2_t2_left, min_shared=3, min_jac=0.28)
-    _check_pair("1장 반대(s1Right)", s1_right, "2장 쟁점1 반대(s2T1RightText)", s2_t1_right, min_shared=3, min_jac=0.28)
-    _check_pair("1장 반대(s1Right)", s1_right, "2장 쟁점2 반대(s2T2RightText)", s2_t2_right, min_shared=3, min_jac=0.28)
-
-    # 2) Slide 2 Topic 1 <-> Slide 2 Topic 2 (sub-splitting the same argument)
-    _check_pair("2장 쟁점1(s2Topic1)", s2_t1, "2장 쟁점2(s2Topic2)", s2_t2, min_shared=4, min_jac=0.32)
-
-    # 3) Slide 3 internal overlap & Slide 1/2 -> Slide 3 recycling
-    _check_pair("3장 제3주체(s3ThirdPoints)", s3_third, "3장 추가변수(s3Dissent)", s3_dissent, min_shared=3, min_jac=0.28)
-    _check_pair("1장(s1)", s1_all, "3장 추가변수(s3Dissent)", s3_dissent, min_shared=4, min_jac=0.30)
-    _check_pair("2장(s2)", s2_all, "3장 제3주체(s3ThirdPoints)", s3_third, min_shared=4, min_jac=0.30)
-
-    return warnings
-
-
 def _normalize_posted_history(posted_input: list[Any]) -> list[dict[str, Any]]:
     normalized: list[dict[str, Any]] = []
     for item in posted_input:
@@ -510,6 +373,7 @@ def select_best_issue(
     now_kst: str,
     manual_topic: str = "",
     excluded_issues: list[dict[str, str]] | None = None,
+    trending_clusters: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Stage 1: Pick 1 fresh, high-buzz, non-duplicate issue balancing the 4 topic categories."""
     compact_articles = [
@@ -558,9 +422,16 @@ def select_best_issue(
             f"{json.dumps(excluded_issues, ensure_ascii=False, indent=2)}\n"
         )
 
+    cluster_block = ""
+    if trending_clusters:
+        cluster_block = (
+            f"\n[5축 평가 추천 후보 이슈 (중복 사전 차단 · 화제성/찬반적합도/신선도/근거/균형 점수 반영 — 우선 검토)]\n"
+            f"{json.dumps(trending_clusters[:8], ensure_ascii=False, indent=2)}\n"
+        )
+
     prompt = (
         f"현재 시각: {now_kst}\n"
-        f"{balance_hint}{topic_hint}{exclude_block}\n"
+        f"{balance_hint}{topic_hint}{exclude_block}{cluster_block}\n"
         f"[이미 발행한 이슈 목록 (같은 사건·단순 후속 보도 중복 금지)]\n"
         f"{json.dumps(compact_history, ensure_ascii=False, indent=2)}\n\n"
         f"[최근 5일 이내 생성·미발행/패스 초안 목록 (재선정 금지)]\n"
@@ -611,6 +482,8 @@ def generate_vs_news_json(
     posted_titles_or_history: list[Any],
     manual_topic: str = "",
     recent_drafts: list[dict[str, Any]] | None = None,
+    full_pool: list[dict[str, Any]] | None = None,
+    trending_clusters: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     api_key = os.environ["GEMINI_API_KEY"]
     client = genai.Client(api_key=api_key)
@@ -619,11 +492,12 @@ def generate_vs_news_json(
     history = _normalize_posted_history(posted_titles_or_history)
     drafts = list(recent_drafts or [])
 
-    # Stage 1 + Process A: Select 1 balanced, non-duplicate issue (up to 3 attempts)
+    # Stage 1 + Process A: Select 1 balanced, non-duplicate issue (up to 3 attempts, NO silent blocked fallthrough)
     excluded_issues: list[dict[str, str]] = []
     picked: dict[str, Any] = {}
     update_context: dict[str, str] | None = None
     is_update = False
+    gate_passed = False
 
     for attempt in range(1, 4):
         picked = select_best_issue(
@@ -634,9 +508,11 @@ def generate_vs_news_json(
             now_kst,
             manual_topic=manual_topic,
             excluded_issues=excluded_issues,
+            trending_clusters=trending_clusters,
         )
         if manual_topic:
             print(f"[DupGate-External] Manual topic override: '{manual_topic}'")
+            gate_passed = True
             break
 
         gate = evaluate_external_duplicate(client, picked, history, drafts, articles, now_dt)
@@ -647,6 +523,7 @@ def generate_vs_news_json(
         if gate["allowed"]:
             is_update = bool(gate.get("is_update"))
             update_context = gate.get("update_context")
+            gate_passed = True
             break
 
         excluded_issues.append({
@@ -654,8 +531,41 @@ def generate_vs_news_json(
             "reason": gate["reason"],
         })
 
+    if not gate_passed:
+        # Deterministic safety fallback: pick #1 pre-verified 'fresh' cluster instead of publishing a blocked duplicate
+        fresh_fallback = next(
+            (c for c in (trending_clusters or []) if c.get("dedup_status") == "fresh"),
+            None,
+        )
+        if fresh_fallback:
+            kws = fresh_fallback.get("keywords") or []
+            picked = {
+                "issue_cluster": fresh_fallback.get("topic", "")[:18].strip(),
+                "category": fresh_fallback.get("category", "사회·교육·노동"),
+                "reason": f"3회 중복 차단 후 5축 평가 최상위 신규 이슈 자동 폴백 (score={fresh_fallback.get('score')})",
+                "search_queries": [
+                    f"{' '.join(kws[:3])} 입장 찬반".strip(),
+                    f"{' '.join(kws[:3])} 우려 반대".strip(),
+                    " ".join(kws[:4]).strip(),
+                ],
+                "match_keywords": kws[:4],
+            }
+            is_update = False
+            update_context = None
+            print(f"[DupGate-External] Fallback to pre-verified fresh cluster: '{picked['issue_cluster']}'")
+        else:
+            raise RuntimeError("External duplicate gate blocked all 3 Stage-1 attempts and no fresh fallback cluster was available.")
+
     issue_cluster = picked.get("issue_cluster", "").strip()
-    category = picked.get("category", "사회·교육·노동")
+    raw_category = picked.get("category", "사회·교육·노동")
+    category = validate_category_fit(
+        raw_category,
+        title=issue_cluster,
+        issue_cluster=issue_cluster,
+        summary_text=picked.get("reason", ""),
+    )
+    if category != raw_category:
+        print(f"[CategoryGuard] Corrected '{raw_category}' -> '{category}' for issue='{issue_cluster}'")
     search_queries = picked.get("search_queries") or ([manual_topic] if manual_topic else [issue_cluster])
     match_keywords = picked.get("match_keywords") or []
 
@@ -664,16 +574,21 @@ def generate_vs_news_json(
         f"is_update={is_update} | reason={picked.get('reason', '')}"
     )
 
-    # Stage 2: Deep cross-outlet collection for the selected issue
+    # Stage 2: Deep cross-outlet collection (full RSS pool + Google News + direct snippets)
     focused_articles = collect_issue_context(
         search_queries=search_queries,
         match_keywords=match_keywords,
-        base_articles=articles,
+        base_articles=full_pool or articles,
         max_articles=20,
         max_per_outlet=2,
+        fetch_snippets=True,
     )
     outlets_used = sorted({a.get("outlet", a.get("source", "")) for a in focused_articles})
-    print(f"[Stage 2] Cross-outlet dossier: {len(focused_articles)} articles from {len(outlets_used)} outlets: {outlets_used[:10]}")
+    rich_count = sum(1 for a in focused_articles if len(a.get("summary", "")) >= 30)
+    print(
+        f"[Stage 2] Cross-outlet dossier: {len(focused_articles)} articles "
+        f"(with_summary={rich_count}/{len(focused_articles)}) from {len(outlets_used)} outlets: {outlets_used[:10]}"
+    )
 
     dossier = focused_articles if len(focused_articles) >= 3 else articles[:45]
     articles_text = json.dumps(dossier, ensure_ascii=False, indent=2)
