@@ -1,42 +1,47 @@
 # 이슈밸 (`@issue.balance`) · 작업 이력 및 편집·운영 회의록
 
-> 최종 업데이트: 2026-12-29  
+> 최종 업데이트: 2026-12-30  
 > 저장소: `bymerc/issue-balance-bot` (Public)  
 > 배포 호스팅: GitHub Pages (`https://bymerc.github.io/issue-balance-bot`)  
-> 텔레그램 Webhook: Cloudflare Worker (`https://issue-balance-telegram-webhook.bymerc-issue-balance.workers.dev`)
+> 텔레그램 Webhook & 8슬롯 스케줄러: Cloudflare Worker (`https://issue-balance-telegram-webhook.bymerc-issue-balance.workers.dev`)
 
 ---
 
-## 1. 전체 자동화 아키텍처
+## 1. 전체 자동화 아키텍처 (v2 최종)
 
 ```
-[GitHub Actions: Daily VS News (Cron / 수동)]
-   │  평일 07:40 / 18:10 KST, 주말 10:00 KST
+[A. 정기 완전자동 생산: 로컬 맥 Antigravity Ultra (/automation) + scripts/agent_pipeline.py]
+   │  매 1시간 쿼터 0 Pre-gate로 Cloudflare KV 큐 잔량 확인
+   │  (일반 큐 <= 1 또는 글로벌 큐 == 0 또는 /주제 요청 시에만 상위 모델 배치 호출)
    ▼
-1) 균형 RSS 수집 (scripts/collect_news.py)
-   - 4개 카테고리 × 26개 한국 주요 RSS 병렬 수집 + 2단계 라운드로빈
+1) 다매체 균형 RSS 수집 + 5축 이슈 선정 엔진 (scripts/collect_news.py + scripts/issue_selector.py)
+   - 일반 52개 한국 RSS (정치 11 · 경제/부동산 14 · 사회/교육/노동 12 · IT/생활/국제 15, 전체 풀 ~1,660건)
+   - 글로벌 32개 RSS (한국어 글로벌/AI 16 + 영문 1차 원문 16: BBC·Guardian·NPR·CNBC·TechCrunch·TheVerge·ArsTechnica·France24·AlJazeera·Reuters)
+   - 2단계 계층 클러스터링 + 5축 정량 채점(화제성·찬반적합도·신선도·근거·균형) + 복합어/동의어 사전 중복 차단
    ▼
-2) 3단계 Gemini 생성·검증 (scripts/summarize_2pass.py)
-   - Stage 1: 화제성·카테고리 균형·상위 사건 중복 차단 기반 이슈 1건 선정
-   - Stage 2: 선정 이슈 키워드로 다매체 교차검색 (언론사당 최대 2건 제한)
-   - Stage 3: 1차 건조체 초안 작성 → 2차 환각/편향/대칭성 팩트 감사
+2) 2단계 다매체 교차수집 + 본문 리드 스니펫 보강
+   - 1차 전체 RSS 풀 재활용(네트워크 비용 0) + 구글뉴스 교차검색 + 신뢰 매체 우선 정렬(언론사당 최대 2건)
+   - 직접 원문 URL(최대 8건) 본문 리드 문단(최대 700자) 병렬 추출
    ▼
-3) Playwright 4:5 PNG 3장 렌더링 (scripts/render_cards.py + renderer/card_renderer.html)
+3) 초안 작성 & 통합 게이트 검증 (`validate-and-push`)
+   - 외부 중복 차단(기발행·5일 초안·KV 대기큐) + 카테고리 왜곡 교정(`validate_category_fit`)
+   - 내부 슬라이드 중복 + 좌우 분량 대칭성 감사 → `drafts/incoming/<draft_id>.json` GitHub Push
    ▼
-4) GitHub Push (`docs/media/<draft_id>/`, `drafts/archive/<draft_id>.json`)
+[GitHub Actions: Render Incoming Draft (`render_incoming.yml` + scripts/render_incoming.py)]
+   - Playwright 4:5 PNG 3장 렌더링 → GitHub Pages 반영 → Cloudflare KV 큐 등록
+   - 텔레그램 Opt-out 미리보기 전송 (`[🗑 큐에서 빼기]` / `[⚡ 지금 즉시 발행]`)
    ▼
-5) 텔레그램 미리보기 + 인라인 버튼 전송 후 Actions 즉시 종료 (~1분 30초)
-   │
-   │  (시간 제한 없이 대기 — 몇 시간 뒤 / 며칠 뒤 버튼 클릭 가능)
+[Cloudflare Worker Webhook & Cron (`cloudflare_worker/src/index.js`, 0,30 * * * *)]
+   - 일과 6슬롯(일반): `08:00 · 10:00 · 12:30 · 15:00 · 18:00 · 21:00 KST`
+   - 새벽 2슬롯(글로벌): `01:00 · 04:30 KST`
+   - 정시 도래 시 GitHub `repository_dispatch (approve_draft)` 자동 트리거
    ▼
-[Cloudflare Worker Webhook (cloudflare_worker/src/index.js)]
-   - X-Telegram-Bot-Api-Secret-Token 검증 + ALLOWED_USER_ID 화이트리스트 최우선 차단
-   - ✅ 승인 → GitHub `repository_dispatch (approve_draft)` 트리거
-   - ❌ 패스 → 버튼 제거 및 취소 알림
-   ▼
-[GitHub Actions: Publish Approved VS News Draft]
+[GitHub Actions: Publish Approved VS News Draft (`publish_draft.yml`)]
    - GitHub Pages 200 OK 확인 → Meta Threads API 3장 캐러셀 발행
    - `data/posted_history.json` 기록 (`category`, `issue_cluster`, `draft_id`, `threads_post_id`)
+
+[B. 수동/백업 경로: GitHub Actions `Daily VS News` (`daily_vs_news.yml` + run_pipeline.py + summarize_2pass.py)]
+   - 수동 키워드(`manual_topic`) 실행 시 동일한 52개 RSS + 5축 선정 + Gemini 2-Pass로 미리보기 생성
 ```
 
 ---
@@ -49,8 +54,10 @@
 - **Google AI Studio (Gemini API)**: `gemini-2.5-flash` 기본 사용 + 일시적 `503/429` 과부하 시 자동 재시도(3회) 및 `gemini-2.5-flash-lite` 폴백.
 - **Meta Threads API**: 60일 장기 액세스 토큰 발급 및 `@issue.balance` `/me` 검증 완료. 매월 1일 09:00 KST `refresh_threads_token.yml`로 자동 갱신.
 - **GitHub Actions Secrets & Variables**:
-  - Secrets: `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `ALLOWED_USER_ID`, `GEMINI_API_KEY`, `THREADS_ACCESS_TOKEN`, `GH_PAT`
+  - Secrets: `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `ALLOWED_USER_ID`, `TELEGRAM_WEBHOOK_SECRET`, `GEMINI_API_KEY`, `THREADS_ACCESS_TOKEN`, `GH_PAT`
   - Variable: `PAGES_BASE_URL`
+- **외부 검색 API 정책 검토**:
+  - 네이버 검색 API(`NAVER API HUB`)는 2026년 10월 7일 시행 개정 약관상 **"데이터를 AI에 입력하거나 학습·개선·평가·노출 등에 활용하는 행위"**를 명시적으로 금지하고 있어 의도적으로 미연동. 공식 공개 RSS(일반 52개 + 글로벌 32개) 기반으로 안전하게 운영.
 
 ---
 
@@ -152,6 +159,10 @@
 | 2026-12-29 | `JSONDecodeError: Invalid control character` | 프롬프트 예시 `\n`이 리터럴 개행으로 전달 | 프롬프트 `\\n` 이스케이프 + `json.loads(..., strict=False)` 적용 |
 | 2026-12-29 | 비정치 카드 3장에 `여야`/`당내` 문구 출력 | `card_renderer.html` 캔버스 텍스트 하드코딩 | 중립 문구(`쟁점 밖의 시선과 남은 변수`, `추가 변수 · 내부 이견`)로 교체 |
 | 2026-12-29 | 신규 Worker `/health` 초기 SSL 핸드셰이크 오류 | 신규 `workers.dev` 서브도메인 인증서 전파 지연 | 약 15~20초 대기 후 정상 `HTTP 200` 및 Webhook 등록 확인 |
+| 2026-12-30 | `한국경제` RSS 403 및 `한겨레` 본문 추출 0자 | Chrome UA 차단 + `requests` 스트림 응답에서 `apparent_encoding` 오동작 | 봇 UA(`IssueBalanceBot/1.0`) 통일 + 헤더/메타 charset 직접 디코딩으로 `52/52`·한겨레 700자 정상화 |
+| 2026-12-30 | `조선일보` 요약 0자, `경향신문` 날짜 0/8, `SBS` 섹션 오매핑 | `content:encoded`·`dc:date`(ISO-8601) 미파싱, `SBS sectionId=01`(정치)을 사회로 연결 | 파서 보강 + `SBS 01(정치)/03(사회)/07(국제)` 정확 매핑 및 `연합뉴스 industry.xml`·전체 피드 제거 |
+| 2026-12-30 | `한국은행 이전` 중복 탈출 및 `사회·교육·노동` 오분류 | `지방이전`↔`지방 이전` 띄어쓰기 불일치 + 빈 카테고리 채우기 편향 | `issue_selector.py` 복합어·동의어·상위개념 매칭 + `validate_category_fit()` 가드 적용 |
+| 2026-12-30 | 글로벌 큐 `쿠바 공습` 4중 분할 + 구글뉴스 꼬리표 클러스터 오염 | 하위 클러스터 미병합 + 제목 끝 `- Investing.com 한국어` 미제거 | 꼬리표 사전 제거 + 2단계 계층 병합 + 한·영 상위개념 차단으로 글로벌 중복 0건 달성 |
 
 ---
 

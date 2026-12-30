@@ -766,7 +766,7 @@ def detect_internal_duplications(data: dict[str, Any]) -> list[str]:
         ("2장 쟁점2", s2_t2_left, s2_t2_right),
     ):
         la, lb = len(left_txt.strip()), len(right_txt.strip())
-        if la >= 10 and lb >= 10:
+        if max(la, lb) >= 12 and min(la, lb) >= 1:
             ratio = abs(la - lb) / max(la, lb)
             if ratio > 0.40:
                 warnings.append(

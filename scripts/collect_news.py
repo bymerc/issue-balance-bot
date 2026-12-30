@@ -27,7 +27,7 @@ HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; IssueBalanceBot/1.0)"}
 
 CATEGORIES = ("정치", "경제·부동산", "사회·교육·노동", "IT·생활·국제")
 
-# Verified live Korean RSS feeds balanced across 4 categories & editorial leanings (50 feeds):
+# Verified live Korean RSS feeds balanced across 4 categories & editorial leanings (52 feeds):
 # (source_name, outlet_group, category, url)
 RSS_FEEDS: list[tuple[str, str, str, str]] = [
     # 1) 정치 (종합 1 / 통신·방송 4 / 보수·중도보수 3 / 진보·중도진보 3 = 11)
@@ -95,7 +95,7 @@ RSS_FEEDS: list[tuple[str, str, str, str]] = [
     ("국민일보-국제", "보수", "IT·생활·국제", "https://www.kmib.co.kr/rss/data/kmibIntRss.xml"),
 ]
 
-# Dedicated global / US-Europe / Big-Tech / international economy feeds for overnight slots (31 feeds)
+# Dedicated global / US-Europe / Big-Tech / international economy feeds for overnight slots (32 feeds)
 # Mixes Korean international/AI outlets with English primary sources across US, UK, Europe & Global South
 GLOBAL_RSS_FEEDS: list[tuple[str, str, str, str]] = [
     # Korean global / AI / tech coverage (16)
@@ -129,7 +129,7 @@ GLOBAL_RSS_FEEDS: list[tuple[str, str, str, str]] = [
         + urllib.parse.quote("(연준 OR 관세 OR 무역전쟁 OR 유럽연합 OR 중국경제 OR 환율) (우려 OR 반발 OR 전망 OR 갈등) when:2d")
         + "&hl=ko&gl=KR&ceid=KR:ko",
     ),
-    # English primary global sources: US/UK/Europe/Global South/Deep Tech (15)
+    # English primary global sources: US/UK/Europe/Global South/Deep Tech (16)
     ("BBC-World", "해외원문", "IT·생활·국제", "https://feeds.bbci.co.uk/news/world/rss.xml"),
     ("BBC-Business", "해외원문", "IT·생활·국제", "https://feeds.bbci.co.uk/news/business/rss.xml"),
     ("BBC-Tech", "해외원문", "IT·생활·국제", "https://feeds.bbci.co.uk/news/technology/rss.xml"),
