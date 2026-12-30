@@ -657,8 +657,8 @@ def evaluate_and_rank_clusters(
     update_pool.sort(key=lambda c: c["score"], reverse=True)
     blocked_pool.sort(key=lambda c: c["outlets_count"], reverse=True)
 
-    # Axis 6: NAVER API HUB Data Lab 7-day Search Trend & Surge bonus (0..12 pts)
-    # Applied only to top unblocked candidates to stay fast & quota-efficient
+    # Axis 6: NAVER API HUB Data Lab 7-day Search Trend numeric weight (0..12 pts)
+    # Strictly Python-side ranking weight only: NEVER expose raw/derived Naver API fields to LLM prompts.
     trend_api_enabled = bool(use_naver_trend and is_trend_api_configured())
     trend_scored_count = 0
     if trend_api_enabled:
@@ -667,25 +667,12 @@ def evaluate_and_rank_clusters(
         for cand in trend_targets:
             tinfo = trend_map.get(cand["topic"])
             if not tinfo:
-                cand["score_detail"]["trend"] = 0.0
                 continue
             t_score = float(tinfo.get("trend_score") or 0.0)
-            cand["score_detail"]["trend"] = t_score
             cand["score"] = round(cand["score"] + t_score, 1)
-            cand["search_trend"] = {
-                "surge_ratio": tinfo.get("surge_ratio", 1.0),
-                "norm_volume": tinfo.get("norm_volume", 0.0),
-                "label": tinfo.get("label", ""),
-                "keywords": tinfo.get("keywords", []),
-            }
-            if tinfo.get("label"):
-                cand["vs_flags"].append(tinfo["label"])
             trend_scored_count += 1
         fresh_pool.sort(key=lambda c: c["score"], reverse=True)
         update_pool.sort(key=lambda c: c["score"], reverse=True)
-    else:
-        for cand in fresh_pool + update_pool:
-            cand["score_detail"]["trend"] = 0.0
 
     # Step 5: Build balanced candidate slate
     recommended: list[dict[str, Any]] = []

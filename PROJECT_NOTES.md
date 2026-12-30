@@ -58,7 +58,7 @@
   - Variable: `PAGES_BASE_URL`
 - **외부 검색 API 정책 준수**:
   - 네이버 **검색 API**(`search/v1/news`)는 2026년 10월 7일 시행 개정 약관상 AI 입력·가공 금지 조항에 저촉되어 미사용.
-  - 대신 네이버 **Data Lab 검색어트렌드 API**(`POST https://naverapihub.apigw.ntruss.com/search-trend/v1/search`)만 연동해, 기사 본문 텍스트 없이 **최근 7일 검색량 추이·급등 비율 수치**만 로컬 Python 이슈 스코어링(6축)에 활용.
+  - 대신 네이버 **Data Lab 검색어트렌드 API**(`POST https://naverapihub.apigw.ntruss.com/search-trend/v1/search`)의 0~100 검색 지수 숫자만 로컬 Python 스코어링 로직(대중 관심도 가중치, 0~12점)에 내부 반영하며, **해당 API 데이터나 수치는 AI/LLM 프롬프트로 일절 전달하지 않음**.
 
 ---
 
