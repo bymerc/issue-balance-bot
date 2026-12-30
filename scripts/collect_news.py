@@ -625,6 +625,8 @@ def collect_articles_with_pool(
         "with_date_pct": round(100.0 * with_date / len(selected), 1) if selected else 0.0,
         "recommended_issue_count": len(recommended_issues),
         "filtered_blocked_count": len(filtered_blocked),
+        "naver_trend_enabled": bool(ranking.get("trend_api_enabled", False)),
+        "naver_trend_scored": int(ranking.get("trend_scored_count", 0)),
     }
     return {
         "articles": selected,

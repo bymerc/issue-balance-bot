@@ -14,10 +14,10 @@
    │  매 1시간 쿼터 0 Pre-gate로 Cloudflare KV 큐 잔량 확인
    │  (일반 큐 <= 1 또는 글로벌 큐 == 0 또는 /주제 요청 시에만 상위 모델 배치 호출)
    ▼
-1) 다매체 균형 RSS 수집 + 5축 이슈 선정 엔진 (scripts/collect_news.py + scripts/issue_selector.py)
+1) 다매체 균형 RSS 수집 + 6축 이슈 선정 엔진 (scripts/collect_news.py + scripts/issue_selector.py + scripts/naver_trend.py)
    - 일반 52개 한국 RSS (정치 11 · 경제/부동산 14 · 사회/교육/노동 12 · IT/생활/국제 15, 전체 풀 ~1,660건)
    - 글로벌 32개 RSS (한국어 글로벌/AI 16 + 영문 1차 원문 16: BBC·Guardian·NPR·CNBC·TechCrunch·TheVerge·ArsTechnica·France24·AlJazeera·Reuters)
-   - 2단계 계층 클러스터링 + 5축 정량 채점(화제성·찬반적합도·신선도·근거·균형) + 복합어/동의어 사전 중복 차단
+   - 2단계 계층 클러스터링 + 6축 정량 채점(화제성·찬반적합도·신선도·근거·균형 + NAVER Data Lab 7일 검색량·급등도) + 복합어/동의어 사전 중복 차단
    ▼
 2) 2단계 다매체 교차수집 + 본문 리드 스니펫 보강
    - 1차 전체 RSS 풀 재활용(네트워크 비용 0) + 구글뉴스 교차검색 + 신뢰 매체 우선 정렬(언론사당 최대 2건)
@@ -54,10 +54,11 @@
 - **Google AI Studio (Gemini API)**: `gemini-2.5-flash` 기본 사용 + 일시적 `503/429` 과부하 시 자동 재시도(3회) 및 `gemini-2.5-flash-lite` 폴백.
 - **Meta Threads API**: 60일 장기 액세스 토큰 발급 및 `@issue.balance` `/me` 검증 완료. 매월 1일 09:00 KST `refresh_threads_token.yml`로 자동 갱신.
 - **GitHub Actions Secrets & Variables**:
-  - Secrets: `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `ALLOWED_USER_ID`, `TELEGRAM_WEBHOOK_SECRET`, `GEMINI_API_KEY`, `THREADS_ACCESS_TOKEN`, `GH_PAT`
+  - Secrets: `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `ALLOWED_USER_ID`, `TELEGRAM_WEBHOOK_SECRET`, `GEMINI_API_KEY`, `THREADS_ACCESS_TOKEN`, `GH_PAT`, `NAVER_API_HUB_KEY_ID`, `NAVER_API_HUB_KEY`
   - Variable: `PAGES_BASE_URL`
-- **외부 검색 API 정책 검토**:
-  - 네이버 검색 API(`NAVER API HUB`)는 2026년 10월 7일 시행 개정 약관상 **"데이터를 AI에 입력하거나 학습·개선·평가·노출 등에 활용하는 행위"**를 명시적으로 금지하고 있어 의도적으로 미연동. 공식 공개 RSS(일반 52개 + 글로벌 32개) 기반으로 안전하게 운영.
+- **외부 검색 API 정책 준수**:
+  - 네이버 **검색 API**(`search/v1/news`)는 2026년 10월 7일 시행 개정 약관상 AI 입력·가공 금지 조항에 저촉되어 미사용.
+  - 대신 네이버 **Data Lab 검색어트렌드 API**(`POST https://naverapihub.apigw.ntruss.com/search-trend/v1/search`)만 연동해, 기사 본문 텍스트 없이 **최근 7일 검색량 추이·급등 비율 수치**만 로컬 Python 이슈 스코어링(6축)에 활용.
 
 ---
 
@@ -133,7 +134,7 @@
   4. **이슈 판단·선정 엔진 통합 고도화 (`scripts/issue_selector.py`)**:
      - `agent_pipeline.py`와 `summarize_2pass.py`에 흩어져 있던 중복·유사도·내부검증 로직을 단일 모듈로 통합.
      - **2단계 계층 클러스터링**: 헤드라인 언론사 꼬리표(`- 언론사`)와 `[속보]` 태그를 제거한 뒤 동일 대형 사건의 하위 클러스터를 자동 병합(단, 미국·트럼프 등 광범위 주어만으로 오병합 방지).
-     - **5축 정량 채점 (총 100점)**: 다매체·다성향 화제성(30) + 찬반(VS) 논쟁 적합도(30, 종결·사건사고·가십·단순시황 감점) + 신선도(15) + 근거 풍부도(10) + 카테고리 균형 보너스(15).
+     - **6축 정량 채점 (총 112점)**: 다매체·다성향 화제성(30) + 찬반(VS) 논쟁 적합도(30, 종결·사건사고·가십·단순시황 감점) + 신선도(15) + 근거 풍부도(10) + 카테고리 균형 보너스(15) + **NAVER Data Lab 최근 7일 검색량·급등도(12, `scripts/naver_trend.py`, 배치 앵커 정규화 적용)**.
      - **복합어·동의어·상위개념 기반 사전 중복 차단**: 띄어쓰기 변형(`지방이전`↔`지방 이전`), 동의어(`과세표준`↔`과표구간`), 하위 사건(`공공기관 2차 이전`·`한국은행 이전`)까지 사전 차단 후 `recommended_issues`(카테고리별 균형 배치)와 `filtered_blocked`로 분리 출력.
      - **카테고리 왜곡 방지 가드 & 폴백 안전망**: `validate_category_fit()`으로 경제 이슈의 사회 오분류를 자동 교정하고, Stage-1 3회 중복 차단 시 차단된 이슈로 통과하던 버그를 제거해 사전 검증된 `fresh` 1순위 이슈로 안전 폴백.
      - **좌우 분량 대칭성 자동 감사**: 1장 핵심 인용 및 2장 쟁점 좌우 글자 수 편차 40% 초과 시 자동 경고.

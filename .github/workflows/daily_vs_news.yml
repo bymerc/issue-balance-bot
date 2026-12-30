@@ -46,6 +46,8 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           ALLOWED_USER_ID: ${{ secrets.ALLOWED_USER_ID }}
+          NAVER_API_HUB_KEY_ID: ${{ secrets.NAVER_API_HUB_KEY_ID }}
+          NAVER_API_HUB_KEY: ${{ secrets.NAVER_API_HUB_KEY }}
           PAGES_BASE_URL: ${{ vars.PAGES_BASE_URL }}
           APPROVAL_MODE: 'webhook'
           MANUAL_TOPIC: ${{ github.event.inputs.manual_topic || '' }}
