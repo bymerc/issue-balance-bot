@@ -21,6 +21,7 @@ from issue_selector import (
     parse_kst_date as _parse_kst_date,
     pick_next_caption_style,
     route_active_topic_tag,
+    validate_card_field_lengths,
     validate_category_fit,
     validate_threads_caption,
 )
@@ -721,10 +722,11 @@ def generate_vs_news_json(
     )
     draft1 = _extract_json(res1.text)
 
-    # Process B (check #1): Scan Pass 1 draft for internal cross-slide repetition + caption policy
+    # Process B (check #1): Scan Pass 1 draft for internal cross-slide repetition + length + caption policy
     dup_warnings_1 = detect_internal_duplications(draft1)
+    len_warnings_1 = [f"[글자수 초과] {w}" for w in validate_card_field_lengths(draft1)]
     cap_warnings_1 = validate_threads_caption(draft1.get("threadsCaption", ""), recent_captions)
-    all_warnings_1 = dup_warnings_1 + [f"[캡션] {w}" for w in cap_warnings_1]
+    all_warnings_1 = dup_warnings_1 + len_warnings_1 + [f"[캡션] {w}" for w in cap_warnings_1]
     print(f"[DupGate-Internal] Pass 1 warnings: {len(all_warnings_1)} -> {all_warnings_1}")
     dup_block = (
         f"\n[자동 감지된 슬라이드 내부 중복 및 캡션 정책 경고 — 반드시 모두 해소]\n"
@@ -754,10 +756,11 @@ def generate_vs_news_json(
     )
     final_data = _extract_json(res2.text)
 
-    # Process B (check #2): If overlaps or caption violations still remain after Pass 2, run 1 targeted revision
+    # Process B (check #2): If overlaps, overlong fields, or caption violations remain after Pass 2, run 1 revision
     dup_warnings_2 = detect_internal_duplications(final_data)
+    len_warnings_2 = [f"[글자수 초과] {w}" for w in validate_card_field_lengths(final_data)]
     cap_warnings_2 = validate_threads_caption(final_data.get("threadsCaption", ""), recent_captions)
-    all_warnings_2 = dup_warnings_2 + [f"[캡션] {w}" for w in cap_warnings_2]
+    all_warnings_2 = dup_warnings_2 + len_warnings_2 + [f"[캡션] {w}" for w in cap_warnings_2]
     print(f"[DupGate-Internal] Pass 2 warnings: {len(all_warnings_2)} -> {all_warnings_2}")
     if all_warnings_2:
         p3_prompt = (
@@ -778,8 +781,9 @@ def generate_vs_news_json(
         )
         final_data = _extract_json(res3.text)
         dup_warnings_3 = detect_internal_duplications(final_data)
+        len_warnings_3 = validate_card_field_lengths(final_data)
         cap_warnings_3 = validate_threads_caption(final_data.get("threadsCaption", ""), recent_captions)
-        print(f"[DupGate-Internal] Post-revision warnings: {len(dup_warnings_3) + len(cap_warnings_3)} -> {dup_warnings_3 + cap_warnings_3}")
+        print(f"[DupGate-Internal] Post-revision warnings: {len(dup_warnings_3) + len(len_warnings_3) + len(cap_warnings_3)} -> {dup_warnings_3 + len_warnings_3 + cap_warnings_3}")
 
     picked_track = "buzz" if picked_tier == "buzz" else "core"
     return _enforce_fixed_fields(

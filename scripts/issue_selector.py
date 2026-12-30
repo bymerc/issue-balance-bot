@@ -1250,3 +1250,43 @@ def detect_internal_duplications(data: dict[str, Any]) -> list[str]:
                 )
 
     return warnings
+
+
+CARD_FIELD_MAX_CHARS: dict[str, int] = {
+    "s1Title": 34,
+    "s1Fact": 88,
+    "s1LeftQuote": 36,
+    "s1RightQuote": 36,
+    "s2Topic1": 26,
+    "s2Topic2": 26,
+    "s2T1LeftText": 52,
+    "s2T1RightText": 52,
+    "s2T2LeftText": 52,
+    "s2T2RightText": 52,
+    "s3ThirdLabel": 24,
+    "s3Dissent": 48,
+    "s3Schedule": 48,
+}
+
+
+def validate_card_field_lengths(data: dict[str, Any]) -> list[str]:
+    """Validate card text field lengths so sentences never truncate or shrink excessively on 1080x1350."""
+    warnings: list[str] = []
+    for field, max_len in CARD_FIELD_MAX_CHARS.items():
+        val = str(data.get(field) or "").strip()
+        if len(val) > max_len:
+            warnings.append(f"{field} 글자 수 초과 ({len(val)}자 > 최대 {max_len}자) — 문장 잘림 방지를 위해 핵심만 압축하세요.")
+
+    for field, max_lines, max_line_len in (
+        ("s1LeftSub", 2, 32),
+        ("s1RightSub", 2, 32),
+        ("s3ThirdPoints", 2, 52),
+    ):
+        lines = [ln.strip() for ln in str(data.get(field) or "").split("\n") if ln.strip()]
+        if len(lines) > max_lines:
+            warnings.append(f"{field} 줄 수 초과 ({len(lines)}줄 > 최대 {max_lines}줄) — {max_lines}줄 이내로 줄이세요.")
+        for idx, ln in enumerate(lines[:max_lines], start=1):
+            if len(ln) > max_line_len:
+                warnings.append(f"{field} {idx}번째 줄 글자 수 초과 ({len(ln)}자 > 최대 {max_line_len}자) — 핵심만 압축하세요.")
+
+    return warnings

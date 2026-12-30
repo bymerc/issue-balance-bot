@@ -40,6 +40,7 @@ from issue_selector import (  # noqa: E402
     find_similar_record,
     pick_next_caption_style,
     route_active_topic_tag,
+    validate_card_field_lengths,
     validate_category_fit,
     validate_threads_caption,
 )
@@ -407,8 +408,8 @@ def cmd_validate_and_push(args: argparse.Namespace) -> None:
             )
             raise SystemExit(3)
 
-    # 4. Internal cross-slide duplication check
-    warnings = detect_internal_duplications(data)
+    # 4. Internal cross-slide duplication & per-field length check
+    warnings = detect_internal_duplications(data) + validate_card_field_lengths(data)
     if warnings and not args.skip_internal_check:
         print("INTERNAL_DUPLICATION_DETECTED:", file=sys.stderr)
         for w in warnings:

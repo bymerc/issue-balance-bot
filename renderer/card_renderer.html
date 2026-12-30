@@ -630,103 +630,125 @@
       const contentW = W - padX * 2;
 
       if (slideIdx === 0) {
-        // --- MEASURE SLIDE 1 ---
-        const titleSize = is45 ? 64 : 52;
-        const titleLH = is45 ? 78 : 64;
-        ctx.font = `800 ${titleSize}px ${fontStack}`;
-        const titleLines = wrapText(ctx, state.s1Title, contentW).slice(0, 2);
-        const titleH = titleLines.length * titleLH;
-
-        const factSize = is45 ? 32 : 26;
-        const factLH = is45 ? 44 : 36;
-        ctx.font = `600 ${factSize}px ${fontStack}`;
-        const factLines = wrapText(ctx, state.s1Fact, contentW - 148).slice(0, 3);
-        const factBoxH = Math.max(82, factLines.length * factLH + 34);
-
+        // --- MEASURE SLIDE 1 (No line chopping + dynamic scale-to-fit) ---
         const boxGap = 20;
         const boxW = (contentW - boxGap) / 2;
         const innerPadOuter = 26;
         const innerPadCenter = 38;
         const textW = boxW - innerPadOuter - innerPadCenter;
-        const cardPadY = is45 ? 28 : 20;
-        const labelSize = is45 ? 36 : 30;
-        const qSize = is45 ? 46 : 36;
-        const qLH = is45 ? 60 : 46;
-        const sSize = is45 ? 34 : 27;
-        const sLH = is45 ? 46 : 36;
 
-        const measureSide = (quote, subText) => {
-          ctx.font = `800 ${qSize}px ${fontStack}`;
-          const qLines = wrapText(ctx, quote, textW).slice(0, 4);
-          ctx.font = `600 ${sSize}px ${fontStack}`;
-          const subs = (subText || '').split('\n').map(v => v.trim()).filter(Boolean).slice(0, 2);
-          const subLineGroups = subs.map(item => wrapText(ctx, item, textW - 22).slice(0, 3));
+        const measureSlide1 = (sc) => {
+          const titleSize = Math.round((is45 ? 64 : 52) * sc);
+          const titleLH = Math.round((is45 ? 78 : 64) * sc);
+          ctx.font = `800 ${titleSize}px ${fontStack}`;
+          const titleLines = wrapText(ctx, state.s1Title, contentW);
+          const titleH = titleLines.length * titleLH;
 
-          let h = cardPadY;
-          h += is45 ? 52 : 44; // label + divider gap
-          h += is45 ? 24 : 16; // after divider
-          h += qLines.length * qLH;
-          if (subLineGroups.length > 0) {
-            h += is45 ? 20 : 12;
-            subLineGroups.forEach((lines, idx) => {
-              h += lines.length * sLH + (idx < subLineGroups.length - 1 ? (is45 ? 12 : 8) : 0);
-            });
-          }
-          h += cardPadY;
-          return { h, qLines, subLineGroups };
+          const factSize = Math.round((is45 ? 32 : 26) * sc);
+          const factLH = Math.round((is45 ? 44 : 36) * sc);
+          ctx.font = `600 ${factSize}px ${fontStack}`;
+          const factLines = wrapText(ctx, state.s1Fact, contentW - 148);
+          const factBoxH = Math.max(Math.round(82 * sc), factLines.length * factLH + Math.round(34 * sc));
+
+          const cardPadY = Math.round((is45 ? 28 : 20) * sc);
+          const labelSize = Math.round((is45 ? 36 : 30) * sc);
+          const labelStep = Math.round((is45 ? 52 : 44) * sc);
+          const afterDivGap = Math.round((is45 ? 24 : 16) * sc);
+          const qSize = Math.round((is45 ? 46 : 36) * sc);
+          const qLH = Math.round((is45 ? 60 : 46) * sc);
+          const sSize = Math.round((is45 ? 34 : 27) * sc);
+          const sLH = Math.round((is45 ? 46 : 36) * sc);
+          const qSubGap = Math.round((is45 ? 20 : 12) * sc);
+          const subItemGap = Math.round((is45 ? 12 : 8) * sc);
+
+          const measureSide = (quote, subText) => {
+            ctx.font = `800 ${qSize}px ${fontStack}`;
+            const qLines = wrapText(ctx, quote, textW);
+            ctx.font = `600 ${sSize}px ${fontStack}`;
+            const subs = (subText || '').split('\n').map(v => v.trim()).filter(Boolean).slice(0, 2);
+            const subLineGroups = subs.map(item => wrapText(ctx, item, textW - 22));
+
+            let h = cardPadY + labelStep + afterDivGap + qLines.length * qLH;
+            if (subLineGroups.length > 0) {
+              h += qSubGap;
+              subLineGroups.forEach((lines, idx) => {
+                h += lines.length * sLH + (idx < subLineGroups.length - 1 ? subItemGap : 0);
+              });
+            }
+            h += cardPadY;
+            return { h, qLines, subLineGroups };
+          };
+
+          const leftM = measureSide(state.s1LeftQuote, state.s1LeftSub);
+          const rightM = measureSide(state.s1RightQuote, state.s1RightSub);
+          const sideCardH = Math.max(leftM.h, rightM.h);
+          const gapTitleFact = Math.round((is45 ? 22 : 14) * sc);
+          const gapFactCards = Math.round((is45 ? 26 : 18) * sc);
+          const totalH = titleH + gapTitleFact + factBoxH + gapFactCards + sideCardH;
+
+          return {
+            scale: sc,
+            titleSize, titleLH, titleLines, titleH,
+            factSize, factLH, factLines, factBoxH,
+            cardPadY, labelSize, labelStep, afterDivGap,
+            qSize, qLH, sSize, sLH, qSubGap, subItemGap,
+            leftM, rightM, sideCardH,
+            gapTitleFact, gapFactCards, totalH,
+          };
         };
 
-        const leftM = measureSide(state.s1LeftQuote, state.s1LeftSub);
-        const rightM = measureSide(state.s1RightQuote, state.s1RightSub);
-        const sideCardH = Math.max(leftM.h, rightM.h);
-
-        const gapTitleFact = is45 ? 22 : 14;
-        const gapFactCards = is45 ? 26 : 18;
-        const totalH = titleH + gapTitleFact + factBoxH + gapFactCards + sideCardH;
+        let m = null;
+        for (let sc = 1.0; sc >= 0.679; sc = Math.round((sc - 0.04) * 100) / 100) {
+          m = measureSlide1(sc);
+          if (m.totalH <= availH) break;
+        }
 
         // Vertically center the whole content cluster inside the page frame
-        let y = contentTopLimit + Math.max(12, Math.round((availH - totalH) / 2));
+        let y = contentTopLimit + Math.max(8, Math.round((availH - m.totalH) / 2));
 
         // Draw Title
-        ctx.font = `800 ${titleSize}px ${fontStack}`;
+        ctx.font = `800 ${m.titleSize}px ${fontStack}`;
         ctx.fillStyle = t.text;
-        titleLines.forEach(line => {
+        m.titleLines.forEach(line => {
           ctx.fillText(line, padX, y);
-          y += titleLH;
+          y += m.titleLH;
         });
 
         // Draw Fact Box (tight fit)
-        y += gapTitleFact;
+        y += m.gapTitleFact;
         ctx.fillStyle = t.subBg;
-        roundRect(ctx, padX, y, contentW, factBoxH, 16);
+        roundRect(ctx, padX, y, contentW, m.factBoxH, 16);
         ctx.fill();
         ctx.strokeStyle = t.border;
         ctx.lineWidth = 2;
         ctx.stroke();
 
+        const factTagTop = y + Math.round(18 * m.scale);
+        const factTagH = Math.round(40 * m.scale);
         ctx.fillStyle = t.factTagBg;
-        roundRect(ctx, padX + 18, y + 18, 94, 40, 8);
+        roundRect(ctx, padX + 18, factTagTop, 94, factTagH, 8);
         ctx.fill();
         ctx.fillStyle = t.factTagText;
-        ctx.font = `800 21px ${fontStack}`;
+        ctx.font = `800 ${Math.round(21 * m.scale)}px ${fontStack}`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText('FACT', padX + 65, y + 39);
+        ctx.fillText('FACT', padX + 65, factTagTop + factTagH / 2 + 1);
         ctx.textAlign = 'left';
         ctx.textBaseline = 'top';
 
         ctx.fillStyle = t.muted;
-        ctx.font = `600 ${factSize}px ${fontStack}`;
-        factLines.forEach((line, i) => ctx.fillText(line, padX + 128, y + 17 + i * factLH));
+        ctx.font = `600 ${m.factSize}px ${fontStack}`;
+        const factTextY = y + Math.round(17 * m.scale);
+        m.factLines.forEach((line, i) => ctx.fillText(line, padX + 128, factTextY + i * m.factLH));
 
         // Draw Left & Right Auto-Fit Cards
-        y += factBoxH + gapFactCards;
+        y += m.factBoxH + m.gapFactCards;
         const colTop = y;
         const midX = W / 2;
 
         [padX, midX + boxGap / 2].forEach(bx => {
           ctx.fillStyle = t.subBg;
-          roundRect(ctx, bx, colTop, boxW, sideCardH, 20);
+          roundRect(ctx, bx, colTop, boxW, m.sideCardH, 20);
           ctx.fill();
           ctx.strokeStyle = t.border;
           ctx.lineWidth = 2;
@@ -734,7 +756,7 @@
         });
 
         // Center VS Pill
-        const vsY = colTop + sideCardH / 2;
+        const vsY = colTop + m.sideCardH / 2;
         ctx.fillStyle = t.pillBg;
         ctx.beginPath();
         ctx.arc(midX, vsY, 34, 0, Math.PI * 2);
@@ -750,240 +772,298 @@
         ctx.textAlign = 'left';
         ctx.textBaseline = 'top';
 
-        const drawSide = (bx, label, m, isLeft) => {
+        const drawSide = (bx, label, sm, isLeft) => {
           const x = bx + (isLeft ? innerPadOuter : innerPadCenter);
-          let cy = colTop + cardPadY;
+          let cy = colTop + m.cardPadY;
 
           ctx.fillStyle = t.text;
-          ctx.font = `800 ${labelSize}px ${fontStack}`;
+          ctx.font = `800 ${m.labelSize}px ${fontStack}`;
           ctx.fillText(label, x, cy);
 
-          cy += is45 ? 52 : 44;
+          cy += m.labelStep;
           ctx.strokeStyle = t.border;
           ctx.lineWidth = 2;
           ctx.beginPath();
           ctx.moveTo(x, cy);
           ctx.lineTo(x + textW, cy);
           ctx.stroke();
-          cy += is45 ? 24 : 16;
+          cy += m.afterDivGap;
 
           ctx.fillStyle = t.text;
-          ctx.font = `800 ${qSize}px ${fontStack}`;
-          m.qLines.forEach(line => {
+          ctx.font = `800 ${m.qSize}px ${fontStack}`;
+          sm.qLines.forEach(line => {
             ctx.fillText(line, x, cy);
-            cy += qLH;
+            cy += m.qLH;
           });
 
-          if (m.subLineGroups.length > 0) {
-            cy += is45 ? 20 : 12;
+          if (sm.subLineGroups.length > 0) {
+            cy += m.qSubGap;
             ctx.fillStyle = t.muted;
-            ctx.font = `600 ${sSize}px ${fontStack}`;
-            m.subLineGroups.forEach((lines, idx) => {
+            ctx.font = `600 ${m.sSize}px ${fontStack}`;
+            sm.subLineGroups.forEach((lines, idx) => {
               ctx.fillText('·', x, cy);
               lines.forEach(line => {
                 ctx.fillText(line, x + 20, cy);
-                cy += sLH;
+                cy += m.sLH;
               });
-              if (idx < m.subLineGroups.length - 1) cy += is45 ? 12 : 8;
+              if (idx < sm.subLineGroups.length - 1) cy += m.subItemGap;
             });
           }
         };
 
-        drawSide(padX, state.s1LeftLabel, leftM, true);
-        drawSide(midX + boxGap / 2, state.s1RightLabel, rightM, false);
+        drawSide(padX, state.s1LeftLabel, m.leftM, true);
+        drawSide(midX + boxGap / 2, state.s1RightLabel, m.rightM, false);
         drawFooter('밀어서 핵심 쟁점 →');
+        return { slide: 1, scale: m.scale, totalH: m.totalH, availH, overflow: m.totalH > availH };
 
       } else if (slideIdx === 1) {
-        // --- MEASURE SLIDE 2 (Auto-fit tight issue boxes + centered vertically) ---
-        const headSize = is45 ? 54 : 44;
-        const headH = is45 ? 64 : 52;
-        const topicSize = is45 ? 40 : 33;
-        const tagSize = is45 ? 33 : 27;
-        const bodySize = is45 ? 43 : 34;
-        const bodyLH = is45 ? 58 : 45;
+        // --- MEASURE SLIDE 2 (No line chopping + header wrapping + dynamic scale-to-fit) ---
         const boxPadX = 30;
-        const boxPadY = is45 ? 28 : 22;
         const midX = W / 2;
         const halfW = midX - (padX + boxPadX) - 24;
 
-        const measureIssue = (lText, rText) => {
-          ctx.font = `700 ${bodySize}px ${fontStack}`;
-          const lLines = wrapText(ctx, lText, halfW).slice(0, 5);
-          const rLines = wrapText(ctx, rText, halfW).slice(0, 5);
-          const maxLines = Math.max(1, lLines.length, rLines.length);
-          const topPart = boxPadY + (is45 ? 58 : 48) + (is45 ? 22 : 16) + (is45 ? 50 : 40);
-          const h = topPart + maxLines * bodyLH + boxPadY;
-          return { h, lLines, rLines };
+        const measureSlide2 = (sc) => {
+          const headSize = Math.round((is45 ? 54 : 44) * sc);
+          const headH = Math.round((is45 ? 64 : 52) * sc);
+          const topicSize = Math.round((is45 ? 40 : 33) * sc);
+          const topicLH = Math.round((is45 ? 52 : 42) * sc);
+          const tagSize = Math.round((is45 ? 33 : 27) * sc);
+          const tagStep = Math.round((is45 ? 50 : 40) * sc);
+          const bodySize = Math.round((is45 ? 43 : 34) * sc);
+          const bodyLH = Math.round((is45 ? 58 : 45) * sc);
+          const boxPadY = Math.round((is45 ? 28 : 22) * sc);
+          const topicDivGap = Math.round((is45 ? 14 : 10) * sc);
+          const afterDivGap = Math.round((is45 ? 22 : 16) * sc);
+
+          const measureIssue = (topic, lText, rText) => {
+            ctx.font = `800 ${topicSize}px ${fontStack}`;
+            const topicLines = wrapText(ctx, topic, contentW - boxPadX * 2);
+            const topicH = Math.max(1, topicLines.length) * topicLH;
+            ctx.font = `700 ${bodySize}px ${fontStack}`;
+            const lLines = wrapText(ctx, lText, halfW);
+            const rLines = wrapText(ctx, rText, halfW);
+            const maxLines = Math.max(1, lLines.length, rLines.length);
+            const topPart = boxPadY + topicH + topicDivGap + afterDivGap + tagStep;
+            const h = topPart + maxLines * bodyLH + boxPadY;
+            return { h, topicLines, topicH, lLines, rLines };
+          };
+
+          const m1 = measureIssue(state.s2Topic1, state.s2T1LeftText, state.s2T1RightText);
+          const m2 = measureIssue(state.s2Topic2, state.s2T2LeftText, state.s2T2RightText);
+          const gapHead = Math.round((is45 ? 30 : 20) * sc);
+          const gapBoxes = Math.round((is45 ? 26 : 18) * sc);
+          const totalH = headH + gapHead + m1.h + gapBoxes + m2.h;
+
+          return {
+            scale: sc,
+            headSize, headH, topicSize, topicLH, tagSize, tagStep,
+            bodySize, bodyLH, boxPadY, topicDivGap, afterDivGap,
+            m1, m2, gapHead, gapBoxes, totalH,
+          };
         };
 
-        const m1 = measureIssue(state.s2T1LeftText, state.s2T1RightText);
-        const m2 = measureIssue(state.s2T2LeftText, state.s2T2RightText);
-        const gapHead = is45 ? 30 : 20;
-        const gapBoxes = is45 ? 26 : 18;
-        const totalH = headH + gapHead + m1.h + gapBoxes + m2.h;
+        let m = null;
+        for (let sc = 1.0; sc >= 0.679; sc = Math.round((sc - 0.04) * 100) / 100) {
+          m = measureSlide2(sc);
+          if (m.totalH <= availH) break;
+        }
 
-        let y = contentTopLimit + Math.max(12, Math.round((availH - totalH) / 2));
+        let y = contentTopLimit + Math.max(8, Math.round((availH - m.totalH) / 2));
 
-        ctx.font = `800 ${headSize}px ${fontStack}`;
+        ctx.font = `800 ${m.headSize}px ${fontStack}`;
         ctx.fillStyle = t.text;
         ctx.fillText('가장 크게 부딪히는 2가지 쟁점', padX, y);
-        y += headH + gapHead;
+        y += m.headH + m.gapHead;
 
-        const drawIssue = (topY, title, lTag, rTag, m) => {
+        const drawIssue = (topY, lTag, rTag, im) => {
           ctx.fillStyle = t.subBg;
-          roundRect(ctx, padX, topY, contentW, m.h, 20);
+          roundRect(ctx, padX, topY, contentW, im.h, 20);
           ctx.fill();
           ctx.strokeStyle = t.border;
           ctx.lineWidth = 2;
           ctx.stroke();
 
           ctx.fillStyle = t.text;
-          ctx.font = `800 ${topicSize}px ${fontStack}`;
-          ctx.fillText(title, padX + boxPadX, topY + boxPadY);
+          ctx.font = `800 ${m.topicSize}px ${fontStack}`;
+          let tty = topY + m.boxPadY;
+          im.topicLines.forEach(line => {
+            ctx.fillText(line, padX + boxPadX, tty);
+            tty += m.topicLH;
+          });
 
-          const divY = topY + boxPadY + (is45 ? 58 : 48);
+          const divY = topY + m.boxPadY + im.topicH + m.topicDivGap;
           ctx.strokeStyle = t.border;
           ctx.beginPath();
           ctx.moveTo(padX + boxPadX, divY);
           ctx.lineTo(W - padX - boxPadX, divY);
           ctx.stroke();
 
-          const sideTop = divY + (is45 ? 22 : 16);
+          const sideTop = divY + m.afterDivGap;
           ctx.strokeStyle = t.divider;
           ctx.beginPath();
           ctx.moveTo(midX, sideTop);
-          ctx.lineTo(midX, topY + m.h - boxPadY);
+          ctx.lineTo(midX, topY + im.h - m.boxPadY);
           ctx.stroke();
 
           const drawCol = (sx, tag, lines) => {
             ctx.fillStyle = t.muted;
-            ctx.font = `800 ${tagSize}px ${fontStack}`;
+            ctx.font = `800 ${m.tagSize}px ${fontStack}`;
             ctx.fillText(tag, sx, sideTop);
 
             ctx.fillStyle = t.text;
-            ctx.font = `700 ${bodySize}px ${fontStack}`;
-            let ty = sideTop + (is45 ? 50 : 40);
+            ctx.font = `700 ${m.bodySize}px ${fontStack}`;
+            let ty = sideTop + m.tagStep;
             lines.forEach(line => {
               ctx.fillText(line, sx, ty);
-              ty += bodyLH;
+              ty += m.bodyLH;
             });
           };
 
-          drawCol(padX + boxPadX, lTag, m.lLines);
-          drawCol(midX + 24, rTag, m.rLines);
+          drawCol(padX + boxPadX, lTag, im.lLines);
+          drawCol(midX + 24, rTag, im.rLines);
         };
 
-        drawIssue(y, state.s2Topic1, state.s2T1LeftTag, state.s2T1RightTag, m1);
-        drawIssue(y + m1.h + gapBoxes, state.s2Topic2, state.s2T2LeftTag, state.s2T2RightTag, m2);
+        drawIssue(y, state.s2T1LeftTag, state.s2T1RightTag, m.m1);
+        drawIssue(y + m.m1.h + m.gapBoxes, state.s2T2LeftTag, state.s2T2RightTag, m.m2);
         drawFooter('밀어서 관전 포인트 →');
+        return { slide: 2, scale: m.scale, totalH: m.totalH, availH, overflow: m.totalH > availH };
 
       } else {
-        // --- MEASURE SLIDE 3 (Auto-fit tight boxes + centered vertically) ---
-        const headSize = is45 ? 54 : 44;
-        const headH = is45 ? 64 : 52;
+        // --- MEASURE SLIDE 3 (No line chopping + header wrapping + dynamic scale-to-fit) ---
         const boxPadX = 30;
-        const boxPadY = is45 ? 26 : 20;
-        const b1TitleSize = is45 ? 38 : 31;
-        const b1TextSize = is45 ? 40 : 31;
-        const b1LH = is45 ? 54 : 42;
-        const subLabelSize = is45 ? 30 : 25;
-        const subTextSize = is45 ? 40 : 32;
-        const subLH = is45 ? 54 : 42;
 
-        // Measure Box 1
-        ctx.font = `600 ${b1TextSize}px ${fontStack}`;
-        const pts = (state.s3ThirdPoints || '').split('\n').map(s => s.trim()).filter(Boolean).slice(0, 2);
-        const ptGroups = pts.map(pt => wrapText(ctx, pt, contentW - boxPadX * 2 - 34).slice(0, 3));
-        let b1H = boxPadY + (is45 ? 62 : 50);
-        ptGroups.forEach((lines, idx) => {
-          b1H += lines.length * b1LH + (idx < ptGroups.length - 1 ? (is45 ? 18 : 12) : 0);
-        });
-        b1H += boxPadY;
+        const measureSlide3 = (sc) => {
+          const headSize = Math.round((is45 ? 54 : 44) * sc);
+          const headH = Math.round((is45 ? 64 : 52) * sc);
+          const boxPadY = Math.round((is45 ? 26 : 20) * sc);
+          const b1TitleSize = Math.round((is45 ? 38 : 31) * sc);
+          const b1TitleLH = Math.round((is45 ? 48 : 39) * sc);
+          const b1TitleGap = Math.round((is45 ? 14 : 11) * sc);
+          const b1TextSize = Math.round((is45 ? 40 : 31) * sc);
+          const b1LH = Math.round((is45 ? 54 : 42) * sc);
+          const ptGap = Math.round((is45 ? 18 : 12) * sc);
+          const subLabelSize = Math.round((is45 ? 30 : 25) * sc);
+          const subLabelStep = Math.round((is45 ? 48 : 38) * sc);
+          const subTextSize = Math.round((is45 ? 40 : 32) * sc);
+          const subLH = Math.round((is45 ? 54 : 42) * sc);
 
-        // Measure Box 2 & 3
-        ctx.font = `700 ${subTextSize}px ${fontStack}`;
-        const dLines = wrapText(ctx, state.s3Dissent, contentW - boxPadX * 2).slice(0, 2);
-        const b2H = boxPadY + (is45 ? 48 : 38) + Math.max(1, dLines.length) * subLH + boxPadY;
+          // Measure Box 1
+          ctx.font = `800 ${b1TitleSize}px ${fontStack}`;
+          const labelLines = wrapText(ctx, state.s3ThirdLabel, contentW - boxPadX * 2);
+          const labelH = Math.max(1, labelLines.length) * b1TitleLH;
+          ctx.font = `600 ${b1TextSize}px ${fontStack}`;
+          const pts = (state.s3ThirdPoints || '').split('\n').map(s => s.trim()).filter(Boolean).slice(0, 2);
+          const ptGroups = pts.map(pt => wrapText(ctx, pt, contentW - boxPadX * 2 - 34));
+          let b1H = boxPadY + labelH + b1TitleGap;
+          ptGroups.forEach((lines, idx) => {
+            b1H += lines.length * b1LH + (idx < ptGroups.length - 1 ? ptGap : 0);
+          });
+          b1H += boxPadY;
 
-        ctx.font = `800 ${subTextSize}px ${fontStack}`;
-        const sLines = wrapText(ctx, state.s3Schedule, contentW - boxPadX * 2).slice(0, 2);
-        const b3H = boxPadY + (is45 ? 48 : 38) + Math.max(1, sLines.length) * subLH + boxPadY;
+          // Measure Box 2 & 3
+          ctx.font = `700 ${subTextSize}px ${fontStack}`;
+          const dLines = wrapText(ctx, state.s3Dissent, contentW - boxPadX * 2);
+          const b2H = boxPadY + subLabelStep + Math.max(1, dLines.length) * subLH + boxPadY;
 
-        const gapHead = is45 ? 28 : 18;
-        const gapBoxes = is45 ? 22 : 16;
-        const totalH = headH + gapHead + b1H + gapBoxes + b2H + gapBoxes + b3H;
+          ctx.font = `800 ${subTextSize}px ${fontStack}`;
+          const sLines = wrapText(ctx, state.s3Schedule, contentW - boxPadX * 2);
+          const b3H = boxPadY + subLabelStep + Math.max(1, sLines.length) * subLH + boxPadY;
 
-        let y = contentTopLimit + Math.max(12, Math.round((availH - totalH) / 2));
+          const gapHead = Math.round((is45 ? 28 : 18) * sc);
+          const gapBoxes = Math.round((is45 ? 22 : 16) * sc);
+          const totalH = headH + gapHead + b1H + gapBoxes + b2H + gapBoxes + b3H;
 
-        ctx.font = `800 ${headSize}px ${fontStack}`;
+          return {
+            scale: sc,
+            headSize, headH, boxPadY, b1TitleSize, b1TitleLH, b1TitleGap,
+            b1TextSize, b1LH, ptGap, subLabelSize, subLabelStep, subTextSize, subLH,
+            labelLines, labelH, ptGroups, dLines, sLines,
+            b1H, b2H, b3H, gapHead, gapBoxes, totalH,
+          };
+        };
+
+        let m = null;
+        for (let sc = 1.0; sc >= 0.679; sc = Math.round((sc - 0.04) * 100) / 100) {
+          m = measureSlide3(sc);
+          if (m.totalH <= availH) break;
+        }
+
+        let y = contentTopLimit + Math.max(8, Math.round((availH - m.totalH) / 2));
+
+        ctx.font = `800 ${m.headSize}px ${fontStack}`;
         ctx.fillStyle = t.text;
         ctx.fillText('쟁점 밖의 시선과 남은 변수', padX, y);
-        y += headH + gapHead;
+        y += m.headH + m.gapHead;
 
         // Draw Box 1
         ctx.fillStyle = t.subBg;
-        roundRect(ctx, padX, y, contentW, b1H, 20);
+        roundRect(ctx, padX, y, contentW, m.b1H, 20);
         ctx.fill();
         ctx.strokeStyle = t.border;
         ctx.lineWidth = 2;
         ctx.stroke();
 
         ctx.fillStyle = t.text;
-        ctx.font = `800 ${b1TitleSize}px ${fontStack}`;
-        ctx.fillText(state.s3ThirdLabel, padX + boxPadX, y + boxPadY);
+        ctx.font = `800 ${m.b1TitleSize}px ${fontStack}`;
+        let lby = y + m.boxPadY;
+        m.labelLines.forEach(line => {
+          ctx.fillText(line, padX + boxPadX, lby);
+          lby += m.b1TitleLH;
+        });
 
-        let py = y + boxPadY + (is45 ? 62 : 50);
-        ctx.font = `600 ${b1TextSize}px ${fontStack}`;
-        ptGroups.forEach((lines, idx) => {
+        let py = y + m.boxPadY + m.labelH + m.b1TitleGap;
+        ctx.font = `600 ${m.b1TextSize}px ${fontStack}`;
+        m.ptGroups.forEach((lines, idx) => {
           ctx.fillStyle = t.muted;
           ctx.fillText('•', padX + boxPadX, py);
           ctx.fillStyle = t.text;
           lines.forEach(line => {
             ctx.fillText(line, padX + boxPadX + 32, py);
-            py += b1LH;
+            py += m.b1LH;
           });
-          if (idx < ptGroups.length - 1) py += is45 ? 18 : 12;
+          if (idx < m.ptGroups.length - 1) py += m.ptGap;
         });
 
-        y += b1H + gapBoxes;
+        y += m.b1H + m.gapBoxes;
 
         // Draw Box 2
         ctx.fillStyle = t.subBg;
-        roundRect(ctx, padX, y, contentW, b2H, 20);
+        roundRect(ctx, padX, y, contentW, m.b2H, 20);
         ctx.fill();
         ctx.strokeStyle = t.border;
         ctx.stroke();
         ctx.fillStyle = t.muted;
-        ctx.font = `800 ${subLabelSize}px ${fontStack}`;
-        ctx.fillText('추가 변수 · 내부 이견', padX + boxPadX, y + boxPadY);
+        ctx.font = `800 ${m.subLabelSize}px ${fontStack}`;
+        ctx.fillText('추가 변수 · 내부 이견', padX + boxPadX, y + m.boxPadY);
         ctx.fillStyle = t.text;
-        ctx.font = `700 ${subTextSize}px ${fontStack}`;
-        let dy = y + boxPadY + (is45 ? 48 : 38);
-        dLines.forEach(line => {
+        ctx.font = `700 ${m.subTextSize}px ${fontStack}`;
+        let dy = y + m.boxPadY + m.subLabelStep;
+        m.dLines.forEach(line => {
           ctx.fillText(line, padX + boxPadX, dy);
-          dy += subLH;
+          dy += m.subLH;
         });
 
-        y += b2H + gapBoxes;
+        y += m.b2H + m.gapBoxes;
 
         // Draw Box 3
         ctx.fillStyle = t.subBg;
-        roundRect(ctx, padX, y, contentW, b3H, 20);
+        roundRect(ctx, padX, y, contentW, m.b3H, 20);
         ctx.fill();
         ctx.strokeStyle = t.border;
         ctx.stroke();
         ctx.fillStyle = t.muted;
-        ctx.font = `800 ${subLabelSize}px ${fontStack}`;
-        ctx.fillText('다음 지켜볼 점', padX + boxPadX, y + boxPadY);
+        ctx.font = `800 ${m.subLabelSize}px ${fontStack}`;
+        ctx.fillText('다음 지켜볼 점', padX + boxPadX, y + m.boxPadY);
         ctx.fillStyle = t.text;
-        ctx.font = `800 ${subTextSize}px ${fontStack}`;
-        let sy = y + boxPadY + (is45 ? 48 : 38);
-        sLines.forEach(line => {
+        ctx.font = `800 ${m.subTextSize}px ${fontStack}`;
+        let sy = y + m.boxPadY + m.subLabelStep;
+        m.sLines.forEach(line => {
           ctx.fillText(line, padX + boxPadX, sy);
-          sy += subLH;
+          sy += m.subLH;
         });
 
         drawFooter(state.footer || '판단은 독자의 몫');
+        return { slide: 3, scale: m.scale, totalH: m.totalH, availH, overflow: m.totalH > availH };
       }
     }
 
@@ -1069,8 +1149,8 @@
         btn.classList.toggle('ring-offset-1', active);
       });
 
-      // Draw exact 1:1 canvases
-      els.slideCanvases.forEach((cv, idx) => drawSlide(cv, idx));
+      // Draw exact 1:1 canvases and capture overflow/scale telemetry
+      window.__lastLayoutMetrics = els.slideCanvases.map((cv, idx) => drawSlide(cv, idx));
       els.threadsCaptionPreview.textContent = buildThreadsCaption();
       updateSlideUI();
     }
@@ -1328,6 +1408,7 @@
       return {
         caption: buildThreadsCaption(),
         baseFilename: buildBaseFilename(),
+        layoutMetrics: window.__lastLayoutMetrics || [],
         slides: [0, 1, 2].map(i => document.getElementById('slideCanvas' + i).toDataURL('image/png'))
       };
     };

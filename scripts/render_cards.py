@@ -29,6 +29,10 @@ def render_three_slides(
         )
         browser.close()
 
+    layout_metrics = result.get("layoutMetrics") or []
+    if any(m.get("overflow") for m in layout_metrics if isinstance(m, dict)):
+        raise ValueError(f"Card text overflowed canvas even at minimum scale: {layout_metrics}")
+
     base_name = result["baseFilename"]
     png_paths: list[Path] = []
     for idx, data_url in enumerate(result["slides"], start=1):
@@ -40,5 +44,6 @@ def render_three_slides(
     return {
         "base_filename": base_name,
         "caption": result["caption"],
+        "layout_metrics": layout_metrics,
         "png_paths": png_paths,
     }
