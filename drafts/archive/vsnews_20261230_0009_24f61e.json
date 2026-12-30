@@ -6,8 +6,8 @@
   "issue_cluster": "앤트로픽 클로드 PC 정보 수집",
   "queue_type": "global",
   "is_update": false,
-  "caption": "[VS 뉴스] 클로드 PC 보안정보 수집 논란\n\n옆으로 넘겨 양쪽 핵심 주장을 한눈에 비교해 보세요.\n여러분은 어느 쪽 논리에 더 공감하시나요?",
-  "topic_tag": "시사",
+  "caption": "AI 앱이 사전 고지 없이 내 PC 정보 136개 항목을 조회했다면 어떨까요?\n\n앤트로픽은 불법 계정 단속 목적이라 해명했지만, 이용자 신뢰 훼손 비판이 거셉니다.\n부정 사용 차단 vs 사전 동의 원칙, 어디에 무게를 두시나요?",
+  "topic_tag": "AI",
   "image_urls": [
     "https://bymerc.github.io/issue-balance-bot/media/vsnews_20261230_0009_24f61e/slide_01.png",
     "https://bymerc.github.io/issue-balance-bot/media/vsnews_20261230_0009_24f61e/slide_02.png",
@@ -38,7 +38,11 @@
     "s3Dissent": "앤트로픽 내부에서도 수집 범위가 지나쳤음을 시인하며 재발 방지 절차를 점검 중",
     "s3Schedule": "모바일 앱 관련 코드 제거 업데이트 일정 및 수집 데이터 완전 파기 검증 여부 주목",
     "footer": "판단은 독자의 몫",
-    "threadsTopicTag": "시사",
+    "threadsTopicTag": "AI",
+    "threadsCaption": "AI 앱이 사전 고지 없이 내 PC 정보 136개 항목을 조회했다면 어떨까요?\n\n앤트로픽은 불법 계정 단속 목적이라 해명했지만, 이용자 신뢰 훼손 비판이 거셉니다.\n부정 사용 차단 vs 사전 동의 원칙, 어디에 무게를 두시나요?",
+    "pollQuestion": "클로드 PC 정보 수집 논란, 어느 쪽 판단에 더 가까우신가요?",
+    "pollOptionA": "보안 단속상 불가피",
+    "pollOptionB": "사전 동의 없는 과잉",
     "category": "IT·생활·국제",
     "issueCluster": "앤트로픽 클로드 PC 정보 수집",
     "sourceUrls": [

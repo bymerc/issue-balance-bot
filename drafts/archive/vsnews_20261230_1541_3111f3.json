@@ -6,8 +6,8 @@
   "issue_cluster": "AI 비서 전화상담 가이드라인",
   "queue_type": "general",
   "is_update": false,
-  "caption": "[VS 뉴스] AI 비서 전화상담 종료 허용 논란\n\n옆으로 넘겨 양쪽 핵심 주장을 한눈에 비교해 보세요.\n여러분은 어느 쪽 논리에 더 공감하시나요?",
-  "topic_tag": "시사",
+  "caption": "AI 비서가 대신 건 민원 전화, 상담사가 재량으로 끊어도 될까요?\n\n주간 이용자가 100만명을 넘기자 정부가 공공 콜센터 긴급 지침을 내놨습니다.\n반복 통화·감정노동 보호 vs 이용자·취약계층 접근성, 어느 쪽이 먼저일까요?",
+  "topic_tag": "AI",
   "image_urls": [
     "https://bymerc.github.io/issue-balance-bot/media/vsnews_20261230_1541_3111f3/slide_01.png",
     "https://bymerc.github.io/issue-balance-bot/media/vsnews_20261230_1541_3111f3/slide_02.png",
@@ -38,7 +38,11 @@
     "s3Dissent": "재난·안전사고 등 긴급 신고는 예외로 두어 제한 대상에서 제외하기로 했습니다.",
     "s3Schedule": "2027년 이후 AI 비서의 법적 지위와 책임성을 반영한 종합 대책 마련 예정",
     "footer": "판단은 독자의 몫",
-    "threadsTopicTag": "시사",
+    "threadsTopicTag": "AI",
+    "threadsCaption": "AI 비서가 대신 건 민원 전화, 상담사가 재량으로 끊어도 될까요?\n\n주간 이용자가 100만명을 넘기자 정부가 공공 콜센터 긴급 지침을 내놨습니다.\n반복 통화·감정노동 보호 vs 이용자·취약계층 접근성, 어느 쪽이 먼저일까요?",
+    "pollQuestion": "공공기관 AI 비서 전화, 상담사 재량 종료 허용 어떻게 보시나요?",
+    "pollOptionA": "상담사 보호·종료 허용",
+    "pollOptionB": "이용자 편의·보완 우선",
     "category": "IT·생활·국제",
     "issueCluster": "AI 비서 전화상담 가이드라인",
     "sourceUrls": [

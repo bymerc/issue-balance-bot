@@ -31,11 +31,13 @@ FALLBACK_MODELS = [
 ]
 
 CATEGORY_TO_TAG = {
-    "정치": "정치뉴스",
+    "정치": "시사이슈",
     "경제·부동산": "경제",
     "사회·교육·노동": "사회",
     "IT·생활·국제": "시사",
 }
+
+POLITICAL_PENALTY_TAGS = {"정치뉴스", "정치", "정당", "국회뉴스"}
 
 SELECT_ISSUE_SYSTEM = """당신은 한국 중립 시사 채널 '이슈밸(@issue.balance)'의 데스크 편집장입니다.
 균형 수집된 최신 기사 목록에서 오늘 독자들이 가장 관심 가질 만한 **새로운 찬반(VS) 핵심 이슈 1건**을 선정하세요.
@@ -133,8 +135,11 @@ PASS1_SYSTEM = """당신은 한국 중립 시사 채널 '이슈밸(@issue.balanc
   "s3Dissent": "s3ThirdPoints와 겹치지 않는 내부 이견·추가 변수 1줄 (20~35자)",
   "s3Schedule": "향후 지켜볼 구체적 일정·변수 1줄 (20~35자)",
   "footer": "판단은 독자의 몫",
-  "threadsCaption": "120~240자 이슈 맞춤 훅 + 찬반 1줄 + 구체적 양자택일 댓글 유도 질문 (매 글마다 다르게 작성, 감정어 금지)",
-  "threadsTopicTag": "이슈에 맞는 구체적 한국어 토픽 태그 (예: 부동산, AI, 가상자산, 직장인, 소비, 교육, 정치뉴스 등 / #, ., & 금지)",
+  "threadsCaption": "100~220자 자연스러운 질문 훅 + 핵심 대립 2~3줄 (주의: '[VS 뉴스]' 말머리, '옆으로 넘겨...' 등 복붙 안내문, 좋아요/댓글/공유 유도 문구, 외부 URL 절대 금지 / 매 글마다 다르게 작성)",
+  "threadsTopicTag": "이슈별 구체적 한국어 검색 태그 (예: AI, 부동산, 금융, 소비, 직장인, 테크, 교육, 사회이슈, 시사이슈 — '정치뉴스' 및 #, ., & 절대 금지)",
+  "pollQuestion": "첫 답글 네이티브 투표용 중립 질문 1줄 (60자 이내)",
+  "pollOptionA": "찬성 입장 요약 (25자 이내)",
+  "pollOptionB": "반대 입장 요약 (25자 이내)",
   "track": "core 또는 buzz",
   "sourceUrls": ["서로 다른 언론사 기사 URL 2~4개"]
 }
@@ -491,10 +496,19 @@ def _enforce_fixed_fields(
     resolved_track = "buzz" if str(data.get("track") or track).strip().lower() == "buzz" else "core"
     data["track"] = resolved_track
     clean_tag = re.sub(r"[#.&]+", "", str(data.get("threadsTopicTag") or "")).strip()[:30]
-    data["threadsTopicTag"] = clean_tag if clean_tag else CATEGORY_TO_TAG.get(category, "시사")
+    if clean_tag in POLITICAL_PENALTY_TAGS:
+        clean_tag = "시사이슈"
+    data["threadsTopicTag"] = clean_tag if clean_tag else CATEGORY_TO_TAG.get(category, "시사이슈")
     custom_caption = str(data.get("threadsCaption") or "").strip()
     if custom_caption:
+        custom_caption = re.sub(r"^\[VS\s*뉴스\]\s*", "", custom_caption).strip()
         data["threadsCaption"] = custom_caption[:490]
+    if data.get("pollQuestion"):
+        data["pollQuestion"] = str(data["pollQuestion"]).strip()[:100]
+    if data.get("pollOptionA"):
+        data["pollOptionA"] = str(data["pollOptionA"]).strip()[:25]
+    if data.get("pollOptionB"):
+        data["pollOptionB"] = str(data["pollOptionB"]).strip()[:25]
     return data
 
 

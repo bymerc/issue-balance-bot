@@ -13,7 +13,7 @@ from typing import Any
 import requests
 
 from telegram_bot import send_error_alert, send_text
-from threads_api import publish_carousel
+from threads_api import build_slide_alt_texts, publish_carousel, publish_poll_reply
 
 KST = timezone(timedelta(hours=9))
 ROOT = Path(__file__).resolve().parent.parent
@@ -75,19 +75,34 @@ def main() -> None:
             send_text(f"ℹ️ 이미 발행된 초안입니다.\n제목: {title}\nID: {resolved_id}")
             return
 
+        vs_json = meta.get("vs_json") or {}
         _wait_for_pages_urls(meta["image_urls"], timeout_sec=120)
         pub_res = publish_carousel(
             image_urls=meta["image_urls"],
             caption=meta["caption"],
-            topic_tag=meta.get("topic_tag", "정치뉴스"),
+            topic_tag=meta.get("topic_tag", "시사이슈"),
+            alt_texts=build_slide_alt_texts(vs_json),
         )
         post_id = pub_res.get("id", "")
+
+        poll_reply_id = ""
+        if post_id:
+            try:
+                poll_q = str(vs_json.get("pollQuestion") or f"{title}, 어느 쪽에 더 가까우신가요?").strip()
+                opt_a = str(vs_json.get("pollOptionA") or "찬성 측 입장에 공감").strip()[:25]
+                opt_b = str(vs_json.get("pollOptionB") or "반대 측 입장에 공감").strip()[:25]
+                poll_res = publish_poll_reply(post_id, poll_q, opt_a, opt_b)
+                poll_reply_id = str(poll_res.get("id") or "")
+            except Exception as poll_exc:
+                print(f"[Warn] Poll reply skipped for {post_id}: {poll_exc}")
 
         entry = {
             "date": datetime.now(KST).strftime("%Y-%m-%d %H:%M"),
             "title": title,
             "threads_post_id": post_id,
         }
+        if poll_reply_id:
+            entry["poll_reply_id"] = poll_reply_id
         if resolved_id:
             entry["draft_id"] = resolved_id
         category = meta.get("category") or meta.get("vs_json", {}).get("category", "")

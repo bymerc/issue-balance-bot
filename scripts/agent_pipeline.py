@@ -46,11 +46,13 @@ TARGET_GENERAL = 8
 TARGET_GLOBAL = 3
 
 CATEGORY_TO_TAG = {
-    "정치": "정치뉴스",
+    "정치": "시사이슈",
     "경제·부동산": "경제",
     "사회·교육·노동": "사회",
     "IT·생활·국제": "시사",
 }
+
+POLITICAL_PENALTY_TAGS = {"정치뉴스", "정치", "정당", "국회뉴스"}
 
 REQUIRED_FIELDS = (
     "s1Title", "s1Fact", "s1LeftQuote", "s1LeftSub", "s1RightQuote", "s1RightSub",
@@ -288,10 +290,19 @@ def cmd_validate_and_push(args: argparse.Namespace) -> None:
     data["track"] = "buzz" if str(data.get("track", "")).strip().lower() == "buzz" else "core"
 
     raw_tag = re.sub(r"[#.&]+", "", str(data.get("threadsTopicTag") or "")).strip()[:30]
-    data["threadsTopicTag"] = raw_tag if raw_tag else CATEGORY_TO_TAG.get(category, "시사")
+    if raw_tag in POLITICAL_PENALTY_TAGS:
+        raw_tag = "시사이슈"
+    data["threadsTopicTag"] = raw_tag if raw_tag else CATEGORY_TO_TAG.get(category, "시사이슈")
     custom_caption = str(data.get("threadsCaption") or "").strip()
     if custom_caption:
+        custom_caption = re.sub(r"^\[VS\s*뉴스\]\s*", "", custom_caption).strip()
         data["threadsCaption"] = custom_caption[:490]
+    if data.get("pollQuestion"):
+        data["pollQuestion"] = str(data["pollQuestion"]).strip()[:100]
+    if data.get("pollOptionA"):
+        data["pollOptionA"] = str(data["pollOptionA"]).strip()[:25]
+    if data.get("pollOptionB"):
+        data["pollOptionB"] = str(data["pollOptionB"]).strip()[:25]
 
     # 3. Unified compound/concept-aware external duplicate check (posted, 5d archive, live KV queue)
     if not args.allow_update:
@@ -452,6 +463,15 @@ def cmd_prune_backed_up_media(args: argparse.Namespace) -> None:
     print(json.dumps({"ok": True, "removed_count": len(removed), "removed": removed}, ensure_ascii=False))
 
 
+def cmd_insights(args: argparse.Namespace) -> None:
+    from threads_api import get_recent_posts_with_insights
+
+    env = _load_dotenv()
+    token = os.getenv("THREADS_ACCESS_TOKEN") or env.get("THREADS_ACCESS_TOKEN", "")
+    data = get_recent_posts_with_insights(limit=args.limit, access_token=token)
+    print(json.dumps(data, ensure_ascii=False, indent=2))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Antigravity Ultra local pipeline CLI")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -484,6 +504,9 @@ def main() -> None:
     p_prn.add_argument("--ids", nargs="+", required=True)
     p_prn.add_argument("--no-push", action="store_true")
 
+    p_ins = sub.add_parser("insights")
+    p_ins.add_argument("--limit", type=int, default=12)
+
     args = parser.parse_args()
     if args.cmd == "status":
         cmd_status(args)
@@ -499,6 +522,8 @@ def main() -> None:
         cmd_list_published_media(args)
     elif args.cmd == "prune-backed-up-media":
         cmd_prune_backed_up_media(args)
+    elif args.cmd == "insights":
+        cmd_insights(args)
 
 
 if __name__ == "__main__":

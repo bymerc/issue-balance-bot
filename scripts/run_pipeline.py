@@ -24,7 +24,7 @@ from telegram_bot import (
     send_queued_preview,
     send_text,
 )
-from threads_api import publish_carousel
+from threads_api import build_slide_alt_texts, publish_carousel, publish_poll_reply
 
 KST = timezone(timedelta(hours=9))
 ROOT = Path(__file__).resolve().parent.parent
@@ -239,8 +239,17 @@ def run() -> None:
         image_urls=public_urls,
         caption=meta["caption"],
         topic_tag=meta["topic_tag"],
+        alt_texts=build_slide_alt_texts(vs_json),
     )
     post_id = pub_res.get("id", "")
+    if post_id:
+        try:
+            poll_q = str(vs_json.get("pollQuestion") or f"{vs_json['s1Title']}, 어느 쪽에 더 가까우신가요?").strip()
+            opt_a = str(vs_json.get("pollOptionA") or "찬성 측 입장에 공감").strip()[:25]
+            opt_b = str(vs_json.get("pollOptionB") or "반대 측 입장에 공감").strip()[:25]
+            publish_poll_reply(post_id, poll_q, opt_a, opt_b)
+        except Exception as poll_exc:
+            print(f"[Warn] Poll reply skipped for {post_id}: {poll_exc}")
     _record_posted(
         vs_json["s1Title"],
         post_id,

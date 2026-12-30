@@ -516,7 +516,10 @@
     function buildThreadsCaption() {
       const custom = (state.threadsCaption || '').trim();
       if (custom) return custom.slice(0, 490);
-      return `[VS 뉴스] ${state.s1Title}\n\n옆으로 넘겨 양쪽 핵심 주장을 한눈에 비교해 보세요.\n여러분은 어느 쪽 논리에 더 공감하시나요?`;
+      const title = (state.s1Title || '').trim();
+      const lq = (state.s1LeftQuote || '').trim();
+      const rq = (state.s1RightQuote || '').trim();
+      return `${title}\n\n찬성 ${lq}\n반대 ${rq}`.slice(0, 490);
     }
 
     // Korean word-aware text wrapper (matches CSS word-break: keep-all)
