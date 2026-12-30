@@ -14,7 +14,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: publish-draft-${{ github.event.client_payload.draft_id || github.event.inputs.draft_id || 'latest' }}
+  group: publish-draft
   cancel-in-progress: false
 
 jobs:

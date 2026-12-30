@@ -256,7 +256,7 @@ def send_queued_preview(
     """Send Opt-out monitoring preview for a draft already enqueued for scheduled auto-publish."""
     chat_id = os.environ["TELEGRAM_CHAT_ID"]
     cb_token = _safe_callback_token(draft_id)
-    q_label = "새벽 글로벌 큐 (01:00·04:30)" if queue_type == "global" else "일과 일반 큐 (08:00~21:00)"
+    q_label = "새벽 글로벌 큐 (00:30·03:00·05:30)" if queue_type == "global" else "일과 일반 큐 (07:30~22:00 · 9슬롯)"
 
     media = []
     files = {}

@@ -49,7 +49,7 @@ SELECT_ISSUE_SYSTEM = """당신은 한국 중립 시사 채널 '이슈밸(@issue
 3. 4개 분야 균형 유지 (정치 / 경제·부동산 / 사회·교육·노동 / IT·생활·국제):
    - 특정 분야(특히 정치)에 쏠리지 않고 4개 분야가 전체적으로 비슷한 비중이 되도록 선정하세요.
    - 화제성이 비슷한 이슈가 여러 개라면, **직전 발행 카테고리와 다른 분야** 및 **최근 발행 횟수가 적은 분야**를 우선 선택합니다.
-4. 단신·가십·단순 사건사고·이미 종결된 합의 뉴스 제외: 정책·제도·사회적 가치·시장 이해관계가 현재 맞붙고 있는 찬반(VS) 이슈를 고르세요.
+4. 80:20 이슈 믹스: 의미 있는 핵심 정책·경제·사회·국제 이슈(`track="core"`) 약 80%를 기본으로 유지하되, 최근 10건 내 `buzz` 비중이 낮을 때는 `[화제·생활 추천 후보]`의 생활·소비·직장·문화·트렌드 갑론을박 이슈(`track="buzz"`) 약 20%를 섞어 팔로워 유입을 넓히세요. (단순 사건사고·종결된 합의 뉴스·일방적 가십은 제외)
 5. 추천 후보 우선 검토 및 카테고리 정직 분류: 입력으로 제공되는 `[정량 평가 추천 후보 이슈]`(중복 사전 차단 + 화제성·찬반적합도·신선도·근거풍부도·균형·대중 관심도 가중치 반영)를 우선 검토하되, 카테고리 균형을 맞추려고 경제 이슈를 사회로 억지 분류하는 등 카테고리를 왜곡하지 마세요.
 6. 해외 원문 기사 포함 시: 영문 기사(BBC, CNBC, Reuters, TechCrunch 등)가 포함돼 있더라도 한국 독자가 이해하기 쉬운 자연스럽고 건조한 한국어로 정리하세요.
 
@@ -57,6 +57,7 @@ SELECT_ISSUE_SYSTEM = """당신은 한국 중립 시사 채널 '이슈밸(@issue
 {
   "issue_cluster": "상위 사건/주제 핵심명 (8~18자, 추후 중복 차단 기준)",
   "category": "정치 또는 경제·부동산 또는 사회·교육·노동 또는 IT·생활·국제 중 정확히 1개",
+  "track": "core 또는 buzz 중 정확히 1개",
   "reason": "선정 이유 1줄 (다수 매체 보도 여부와 핵심 찬반 구도)",
   "search_queries": [
     "핵심 이슈 키워드 + 입장/찬반 (교차 기사 검색용 1)",
@@ -132,7 +133,9 @@ PASS1_SYSTEM = """당신은 한국 중립 시사 채널 '이슈밸(@issue.balanc
   "s3Dissent": "s3ThirdPoints와 겹치지 않는 내부 이견·추가 변수 1줄 (20~35자)",
   "s3Schedule": "향후 지켜볼 구체적 일정·변수 1줄 (20~35자)",
   "footer": "판단은 독자의 몫",
-  "threadsTopicTag": "정치뉴스 또는 경제 또는 사회 또는 시사 중 1개",
+  "threadsCaption": "120~240자 이슈 맞춤 훅 + 찬반 1줄 + 구체적 양자택일 댓글 유도 질문 (매 글마다 다르게 작성, 감정어 금지)",
+  "threadsTopicTag": "이슈에 맞는 구체적 한국어 토픽 태그 (예: 부동산, AI, 가상자산, 직장인, 소비, 교육, 정치뉴스 등 / #, ., & 금지)",
+  "track": "core 또는 buzz",
   "sourceUrls": ["서로 다른 언론사 기사 URL 2~4개"]
 }
 """
@@ -346,7 +349,7 @@ def _normalize_posted_history(posted_input: list[Any]) -> list[dict[str, Any]]:
 
 
 def _build_category_balance_hint(history: list[dict[str, Any]]) -> str:
-    recent = history[-8:]
+    recent = history[-12:]
     counts = {cat: 0 for cat in CATEGORIES}
     last_cat = ""
     for row in recent:
@@ -355,11 +358,17 @@ def _build_category_balance_hint(history: list[dict[str, Any]]) -> str:
             counts[cat] += 1
             last_cat = cat
 
+    track_counts = {"core": 0, "buzz": 0}
+    for row in history[-10:]:
+        t = "buzz" if row.get("track") == "buzz" else "core"
+        track_counts[t] += 1
+
     min_cnt = min(counts.values())
     under = [c for c, cnt in counts.items() if cnt == min_cnt]
     summary = ", ".join(f"{c}: {cnt}회" for c, cnt in counts.items())
     return (
-        f"최근 발행 카테고리 분포(최대 8건 기준): {summary}\n"
+        f"최근 발행 카테고리 분포(최대 12건 기준): {summary}\n"
+        f"최근 트랙 분포(최대 10건 기준, 목표 core 80% / buzz 20%): core {track_counts['core']}건 / buzz {track_counts['buzz']}건\n"
         f"직전 발행 카테고리: {last_cat or '없음'}\n"
         f"우선 권장 분야(비중 균형용): {', '.join(under)}"
     )
@@ -374,6 +383,7 @@ def select_best_issue(
     manual_topic: str = "",
     excluded_issues: list[dict[str, str]] | None = None,
     trending_clusters: list[dict[str, Any]] | None = None,
+    buzz_clusters: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Stage 1: Pick 1 fresh, high-buzz, non-duplicate issue balancing the 4 topic categories."""
     compact_articles = [
@@ -425,8 +435,13 @@ def select_best_issue(
     cluster_block = ""
     if trending_clusters:
         cluster_block = (
-            f"\n[정량 평가 추천 후보 이슈 (중복 사전 차단 · 화제성/찬반적합도/신선도/근거/균형 반영 — 우선 검토)]\n"
-            f"{json.dumps(trending_clusters[:8], ensure_ascii=False, indent=2)}\n"
+            f"\n[정량 평가 핵심 추천 후보 이슈 (core 80%용 — 중복 사전 차단 · 화제성/찬반적합도/신선도/근거/균형 반영)]\n"
+            f"{json.dumps(trending_clusters[:18], ensure_ascii=False, indent=2)}\n"
+        )
+    if buzz_clusters:
+        cluster_block += (
+            f"\n[화제·생활 추천 후보 이슈 (buzz 20%용 — 팔로워 유입용 생활·소비·문화 갑론을박)]\n"
+            f"{json.dumps(buzz_clusters[:6], ensure_ascii=False, indent=2)}\n"
         )
 
     prompt = (
@@ -460,6 +475,7 @@ def _enforce_fixed_fields(
     category: str,
     issue_cluster: str,
     is_update: bool,
+    track: str = "core",
 ) -> dict[str, Any]:
     data["s1Badge"] = "VS 뉴스 · 한눈에 보기"
     data["footer"] = "판단은 독자의 몫"
@@ -472,8 +488,13 @@ def _enforce_fixed_fields(
     data["category"] = category
     data["issueCluster"] = issue_cluster or data.get("s1Title", "")
     data["isUpdate"] = is_update
-    if not data.get("threadsTopicTag"):
-        data["threadsTopicTag"] = CATEGORY_TO_TAG.get(category, "시사")
+    resolved_track = "buzz" if str(data.get("track") or track).strip().lower() == "buzz" else "core"
+    data["track"] = resolved_track
+    clean_tag = re.sub(r"[#.&]+", "", str(data.get("threadsTopicTag") or "")).strip()[:30]
+    data["threadsTopicTag"] = clean_tag if clean_tag else CATEGORY_TO_TAG.get(category, "시사")
+    custom_caption = str(data.get("threadsCaption") or "").strip()
+    if custom_caption:
+        data["threadsCaption"] = custom_caption[:490]
     return data
 
 
@@ -484,6 +505,7 @@ def generate_vs_news_json(
     recent_drafts: list[dict[str, Any]] | None = None,
     full_pool: list[dict[str, Any]] | None = None,
     trending_clusters: list[dict[str, Any]] | None = None,
+    buzz_clusters: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     api_key = os.environ["GEMINI_API_KEY"]
     client = genai.Client(api_key=api_key)
@@ -509,6 +531,7 @@ def generate_vs_news_json(
             manual_topic=manual_topic,
             excluded_issues=excluded_issues,
             trending_clusters=trending_clusters,
+            buzz_clusters=buzz_clusters,
         )
         if manual_topic:
             print(f"[DupGate-External] Manual topic override: '{manual_topic}'")
@@ -674,4 +697,5 @@ def generate_vs_news_json(
         dup_warnings_3 = detect_internal_duplications(final_data)
         print(f"[DupGate-Internal] Post-revision warnings: {len(dup_warnings_3)} -> {dup_warnings_3}")
 
-    return _enforce_fixed_fields(final_data, category, issue_cluster, is_update)
+    picked_track = "buzz" if str(picked.get("track", "")).strip().lower() == "buzz" else "core"
+    return _enforce_fixed_fields(final_data, category, issue_cluster, is_update, track=picked_track)

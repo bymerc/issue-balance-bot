@@ -22,6 +22,12 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
-          NEW_TOKEN=$(python -c "import os, sys; sys.path.append('scripts'); from threads_api import refresh_long_lived_token; print(refresh_long_lived_token(os.environ['THREADS_ACCESS_TOKEN'])['access_token'])")
+          set -e
+          NEW_TOKEN=$(python -c "import sys; sys.path.append('scripts'); import os; from threads_api import refresh_long_lived_token; from telegram_bot import send_error_alert
+          try:
+              print(refresh_long_lived_token(os.environ['THREADS_ACCESS_TOKEN'])['access_token'])
+          except Exception as exc:
+              send_error_alert('refresh_threads_token', exc)
+              raise")
           gh secret set THREADS_ACCESS_TOKEN --body "$NEW_TOKEN"
           python -c "import sys; sys.path.append('scripts'); from telegram_bot import send_text; send_text('🔑 Threads 60일 장기 토큰 자동 갱신 완료!')"

@@ -96,6 +96,7 @@ def main() -> None:
             entry["category"] = category
         if issue_cluster:
             entry["issue_cluster"] = issue_cluster
+        entry["track"] = meta.get("track") or meta.get("vs_json", {}).get("track", "core")
         hist["posted"].append(entry)
         hist_path.write_text(json.dumps(hist, ensure_ascii=False, indent=2), encoding="utf-8")
 

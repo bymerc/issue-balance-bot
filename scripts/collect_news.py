@@ -93,6 +93,31 @@ RSS_FEEDS: list[tuple[str, str, str, str]] = [
     ("경향신문-국제", "진보", "IT·생활·국제", "https://www.khan.co.kr/rss/rssdata/kh_world.xml"),
     ("조선일보-국제", "보수", "IT·생활·국제", "https://www.chosun.com/arc/outboundfeeds/rss/category/international/?outputType=xml"),
     ("국민일보-국제", "보수", "IT·생활·국제", "https://www.kmib.co.kr/rss/data/kmibIntRss.xml"),
+    # 5) 화제·생활·문화·소비 논란 트랙 (20% buzz용, 10개 검증 피드 → 총 62개)
+    ("구글뉴스-연예문화", "화제/생활", "IT·생활·국제", "https://news.google.com/rss/headlines/section/topic/ENTERTAINMENT?hl=ko&gl=KR&ceid=KR:ko"),
+    (
+        "구글검색-생활소비논란",
+        "화제/생활",
+        "사회·교육·노동",
+        "https://news.google.com/rss/search?q="
+        + urllib.parse.quote("(소비자 OR 직장인 OR 자영업 OR 배달 OR 플랫폼 OR 팁 OR 키오스크 OR 갑질 OR SNS) (논란 OR 갑론을박 OR 반발 OR 화제) when:2d")
+        + "&hl=ko&gl=KR&ceid=KR:ko",
+    ),
+    (
+        "구글검색-화제트렌드",
+        "화제/생활",
+        "IT·생활·국제",
+        "https://news.google.com/rss/search?q="
+        + urllib.parse.quote("(유튜브 OR 인플루언서 OR 연예인 OR 커뮤니티 OR 세대갈등 OR 논란) (갑론을박 OR 뭇매 OR 옹호 OR 화제) when:2d")
+        + "&hl=ko&gl=KR&ceid=KR:ko",
+    ),
+    ("연합뉴스-생활문화", "화제/생활", "IT·생활·국제", "https://www.yna.co.kr/rss/culture.xml"),
+    ("뉴시스-연예", "화제/생활", "IT·생활·국제", "https://www.newsis.com/RSS/entertain.xml"),
+    ("SBS-생활문화", "화제/생활", "사회·교육·노동", "https://news.sbs.co.kr/news/SectionRssFeed.do?sectionId=08&plink=RSSREADER"),
+    ("동아일보-문화", "화제/생활", "IT·생활·국제", "https://rss.donga.com/culture.xml"),
+    ("조선일보-문화", "화제/생활", "IT·생활·국제", "https://www.chosun.com/arc/outboundfeeds/rss/category/culture-life/?outputType=xml"),
+    ("한겨레-문화", "화제/생활", "사회·교육·노동", "https://www.hani.co.kr/rss/culture/"),
+    ("한국경제-생활", "화제/생활", "사회·교육·노동", "https://www.hankyung.com/feed/life"),
 ]
 
 # Dedicated global / US-Europe / Big-Tech / international economy feeds for overnight slots (32 feeds)
@@ -549,10 +574,12 @@ def collect_articles_with_pool(
         queued_items=queued_items,
         topic_mode=topic_mode,
         trusted_outlets=TRUSTED_OUTLETS,
-        min_outlets=3,
-        top_n=8,
+        min_outlets=2,
+        top_n=18,
+        buzz_top_n=6,
     )
     recommended_issues = ranking["recommended_issues"]
+    recommended_buzz_issues = ranking.get("recommended_buzz_issues", [])
     filtered_blocked = ranking["filtered_blocked"]
 
     if topic_mode == "global":
@@ -624,6 +651,7 @@ def collect_articles_with_pool(
         "with_summary_pct": round(100.0 * with_sum / len(selected), 1) if selected else 0.0,
         "with_date_pct": round(100.0 * with_date / len(selected), 1) if selected else 0.0,
         "recommended_issue_count": len(recommended_issues),
+        "recommended_buzz_count": len(recommended_buzz_issues),
         "filtered_blocked_count": len(filtered_blocked),
         "naver_trend_enabled": bool(ranking.get("trend_api_enabled", False)),
         "naver_trend_scored": int(ranking.get("trend_scored_count", 0)),
@@ -632,6 +660,7 @@ def collect_articles_with_pool(
         "articles": selected,
         "full_pool": full_pool,
         "recommended_issues": recommended_issues,
+        "recommended_buzz_issues": recommended_buzz_issues,
         "trending_clusters": recommended_issues,
         "filtered_blocked": filtered_blocked,
         "stats": stats,
@@ -870,7 +899,7 @@ def collect_issue_context(
     return selected
 
 
-def load_posted_history(history_path: Path, limit: int = 30) -> list[dict[str, Any]]:
+def load_posted_history(history_path: Path, limit: int = 60) -> list[dict[str, Any]]:
     if not history_path.exists():
         return []
     data = json.loads(history_path.read_text(encoding="utf-8"))

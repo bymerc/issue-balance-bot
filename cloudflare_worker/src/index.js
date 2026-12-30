@@ -1,16 +1,17 @@
 const CALLBACK_RE = /^(approve|reject|cancel):([A-Za-z0-9_-]{1,50})$/;
 const STATE_KEY = "queue_state_v1";
 
-// Daily 8 publish slots (KST): 6 daytime general + 2 overnight global
-const GENERAL_SLOTS = ["08:00", "10:00", "12:30", "15:00", "18:00", "21:00"];
-const GLOBAL_SLOTS = ["01:00", "04:30"];
+// Daily 12 publish slots (KST): 9 daytime general + 3 overnight global
+const GENERAL_SLOTS = ["07:30", "09:00", "11:00", "12:30", "14:30", "16:30", "18:00", "20:00", "22:00"];
+const GLOBAL_SLOTS = ["00:30", "03:00", "05:30"];
 const ALL_SLOTS = [
   ...GLOBAL_SLOTS.map((t) => ({ time: t, queue: "global" })),
   ...GENERAL_SLOTS.map((t) => ({ time: t, queue: "general" })),
 ].sort((a, b) => a.time.localeCompare(b.time));
 
-const MAX_DRAFT_AGE_HOURS = 36;
+const MAX_DRAFT_AGE_HOURS = 48;
 const MIN_OPTOUT_MINUTES = 10;
+const CLOUD_FALLBACK_COOLDOWN_MS = 90 * 60 * 1000;
 
 function timingSafeEqual(a, b) {
   if (typeof a !== "string" || typeof b !== "string") return false;
@@ -86,15 +87,32 @@ function extractSenderId(update) {
 
 async function loadState(env) {
   if (!env.QUEUE_KV) {
-    return { paused: false, start_after_ms: 0, general: [], global: [], dispatched: [], manual_requests: [] };
+    return {
+      paused: false,
+      start_after_ms: 0,
+      last_cloud_fallback_ms: 0,
+      general: [],
+      global: [],
+      dispatched: [],
+      manual_requests: [],
+    };
   }
   const raw = await env.QUEUE_KV.get(STATE_KEY, "json");
   if (!raw || typeof raw !== "object") {
-    return { paused: false, start_after_ms: 0, general: [], global: [], dispatched: [], manual_requests: [] };
+    return {
+      paused: false,
+      start_after_ms: 0,
+      last_cloud_fallback_ms: 0,
+      general: [],
+      global: [],
+      dispatched: [],
+      manual_requests: [],
+    };
   }
   return {
     paused: Boolean(raw.paused),
     start_after_ms: Number(raw.start_after_ms || 0),
+    last_cloud_fallback_ms: Number(raw.last_cloud_fallback_ms || 0),
     general: Array.isArray(raw.general) ? raw.general : [],
     global: Array.isArray(raw.global) ? raw.global : [],
     dispatched: Array.isArray(raw.dispatched) ? raw.dispatched : [],
@@ -107,9 +125,10 @@ async function saveState(env, state) {
   const trimmed = {
     paused: Boolean(state.paused),
     start_after_ms: Number(state.start_after_ms || 0),
-    general: state.general.slice(-20),
-    global: state.global.slice(-20),
-    dispatched: state.dispatched.slice(-50),
+    last_cloud_fallback_ms: Number(state.last_cloud_fallback_ms || 0),
+    general: state.general.slice(-30),
+    global: state.global.slice(-30),
+    dispatched: state.dispatched.slice(-150),
     manual_requests: (state.manual_requests || []).slice(-20),
   };
   await env.QUEUE_KV.put(STATE_KEY, JSON.stringify(trimmed));
@@ -182,10 +201,35 @@ async function triggerGithubManualTopic(env, topic) {
   });
 }
 
+async function triggerGithubCloudFallback(env, topicMode) {
+  const repo = env.GH_REPO || "bymerc/issue-balance-bot";
+  return fetch(`https://api.github.com/repos/${repo}/actions/workflows/daily_vs_news.yml/dispatches`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${env.GH_PAT}`,
+      Accept: "application/vnd.github+json",
+      "Content-Type": "application/json",
+      "User-Agent": "issue-balance-telegram-webhook",
+      "X-GitHub-Api-Version": "2022-11-28",
+    },
+    body: JSON.stringify({
+      ref: "main",
+      inputs: {
+        manual_topic: "",
+        auto_publish: "false",
+        enqueue_mode: "true",
+        topic_mode: topicMode === "global" ? "global" : "general",
+      },
+    }),
+  });
+}
+
 function formatQueueMessage(state, hhmm, nowMs = Date.now()) {
-  const statusLine = state.paused ? "⏸ 상태: 일시정지 (자동 발행 멈춤)" : "▶️ 상태: 자동 발행 활성 (하루 8건)";
+  const statusLine = state.paused ? "⏸ 상태: 일시정지 (자동 발행 멈춤)" : "▶️ 상태: 자동 발행 활성 (하루 12건)";
   const genLines = state.general.length
-    ? state.general.map((x, i) => `  ${i + 1}. [${x.category || "일반"}] ${x.title || x.draft_id}`).join("\n")
+    ? state.general
+        .map((x, i) => `  ${i + 1}. [${x.track === "buzz" ? "화제" : x.category || "일반"}] ${x.title || x.draft_id}`)
+        .join("\n")
     : "  (비어 있음)";
   const globLines = state.global.length
     ? state.global.map((x, i) => `  ${i + 1}. [글로벌] ${x.title || x.draft_id}`).join("\n")
@@ -199,8 +243,8 @@ function formatQueueMessage(state, hhmm, nowMs = Date.now()) {
     `📋 이슈밸 예약 큐 현황\n` +
     `${statusLine}\n` +
     `⏰ 다음 슬롯: ${findNextSlot(hhmm, state.start_after_ms, nowMs)}\n\n` +
-    `📌 일과 일반 큐 (${state.general.length}/3)\n${genLines}\n\n` +
-    `🌍 새벽 글로벌 큐 (${state.global.length}/2)\n${globLines}` +
+    `📌 일과 일반 큐 (${state.general.length}/8)\n${genLines}\n\n` +
+    `🌍 새벽 글로벌 큐 (${state.global.length}/3)\n${globLines}` +
     `${manualSection}\n\n` +
     `명령어: /큐 · /일시정지 · /재개 · /주제 <키워드>`
   );
@@ -279,7 +323,7 @@ async function handleTextCommand(env, msg, allowedId, nowMs) {
         `🔎 수동 주제 요청 등록 완료 (Antigravity 상위 모델)\n` +
         `• 주제: ${topicText}\n` +
         `• 대상 큐: ${queueType === "global" ? "새벽 글로벌 큐" : "일과 일반 큐"}\n` +
-        `⏱ 로컬 자동화가 활성화되어 있으면 최대 5분 내에 생성 시작 → 렌더링 후 미리보기가 도착합니다.`,
+        `⏱ 로컬 자동화가 활성화되어 있으면 최대 30분 내에 생성 시작 → 렌더링 후 미리보기가 도착합니다.`,
     });
     return;
   }
@@ -293,9 +337,9 @@ async function handleTextCommand(env, msg, allowedId, nowMs) {
         "• /일시정지 : 정시 자동 발행 일시중지\n" +
         "• /재개 : 정시 자동 발행 재개\n" +
         "• /주제 <키워드> : 특정 이슈 초안 즉시 생성\n\n" +
-        "발행 스케줄 (하루 8건 KST)\n" +
-        "• 일과(일반): 08:00 · 10:00 · 12:30 · 15:00 · 18:00 · 21:00\n" +
-        "• 새벽(글로벌): 01:00 · 04:30",
+        "발행 스케줄 (하루 12건 KST)\n" +
+        "• 일과(일반 9건): 07:30 · 09:00 · 11:00 · 12:30 · 14:30 · 16:30 · 18:00 · 20:00 · 22:00\n" +
+        "• 새벽(글로벌 3건): 00:30 · 03:00 · 05:30",
     });
   }
 }
@@ -303,66 +347,108 @@ async function handleTextCommand(env, msg, allowedId, nowMs) {
 export async function runScheduledTick(env, nowMs = Date.now()) {
   const kst = getKstInfo(nowMs);
   const slotEntry = ALL_SLOTS.find((s) => s.time === kst.slotHHMM);
-  if (!slotEntry) {
-    return { triggered: false, reason: `non-publish slot ${kst.slotHHMM}` };
-  }
 
   const state = await loadState(env);
+  const beforeGen = state.general.length;
+  const beforeGlob = state.global.length;
   state.general = pruneStale(state.general, nowMs);
   state.global = pruneStale(state.global, nowMs);
+  let stateDirty = state.general.length !== beforeGen || state.global.length !== beforeGlob;
 
   if (state.paused) {
-    await saveState(env, state);
+    if (stateDirty) await saveState(env, state);
     return { triggered: false, reason: "paused" };
   }
 
   if (state.start_after_ms && nowMs < state.start_after_ms - 5 * 60 * 1000) {
-    await saveState(env, state);
+    if (stateDirty) await saveState(env, state);
     return { triggered: false, reason: `before start_after (${getKstInfo(state.start_after_ms).dateTimeStr} KST)` };
   }
 
-  const queueKey = slotEntry.queue;
-  const list = state[queueKey];
-  if (!list.length) {
-    await saveState(env, state);
-    return { triggered: false, reason: `${queueKey} queue empty at ${kst.slotHHMM}` };
-  }
-
-  // Prefer oldest item that has waited at least MIN_OPTOUT_MINUTES for human monitoring
-  const minReadyAt = nowMs - MIN_OPTOUT_MINUTES * 60 * 1000;
-  let pickIdx = list.findIndex((item) => !item.enqueued_at || item.enqueued_at <= minReadyAt);
-  if (pickIdx === -1) {
-    pickIdx = 0;
-  }
-
-  const [chosen] = list.splice(pickIdx, 1);
-  if (state.dispatched.includes(chosen.draft_id)) {
-    await saveState(env, state);
-    return { triggered: false, reason: `already dispatched ${chosen.draft_id}` };
-  }
-
-  state.dispatched.push(chosen.draft_id);
-  await saveState(env, state);
-
-  const ghRes = await triggerGithubPublish(env, chosen.draft_id);
+  let publishResult = { triggered: false, reason: `non-publish slot ${kst.slotHHMM}` };
   const chatId = String(env.ALLOWED_USER_ID || "").trim();
-  if (chatId) {
-    const label = queueKey === "global" ? "글로벌" : "일반";
-    if (ghRes.ok) {
-      await tgApi(env, "sendMessage", {
-        chat_id: chatId,
-        text: `⏰ [${kst.slotHHMM} ${label} 자동발행 시작]\n제목: ${chosen.title || chosen.draft_id}\n남은 대기: 일반 ${state.general.length}건 · 글로벌 ${state.global.length}건`,
-      });
+
+  if (slotEntry) {
+    const queueKey = slotEntry.queue;
+    const list = state[queueKey];
+    if (!list.length) {
+      publishResult = { triggered: false, reason: `${queueKey} queue empty at ${kst.slotHHMM}` };
     } else {
-      const errText = (await ghRes.text().catch(() => "")).slice(0, 250);
-      await tgApi(env, "sendMessage", {
-        chat_id: chatId,
-        text: `⚠️ [${kst.slotHHMM} 자동발행 호출 실패] HTTP ${ghRes.status}\n초안: ${chosen.draft_id}\n${errText}`,
-      });
+      // Prefer oldest item that has waited at least MIN_OPTOUT_MINUTES for human monitoring
+      const minReadyAt = nowMs - MIN_OPTOUT_MINUTES * 60 * 1000;
+      let pickIdx = list.findIndex((item) => !item.enqueued_at || item.enqueued_at <= minReadyAt);
+      if (pickIdx === -1) {
+        pickIdx = 0;
+      }
+
+      const [chosen] = list.splice(pickIdx, 1);
+      if (state.dispatched.includes(chosen.draft_id)) {
+        stateDirty = true;
+        publishResult = { triggered: false, reason: `already dispatched ${chosen.draft_id}` };
+      } else {
+        state.dispatched.push(chosen.draft_id);
+        await saveState(env, state);
+        stateDirty = false;
+
+        const ghRes = await triggerGithubPublish(env, chosen.draft_id);
+        if (!ghRes.ok) {
+          // Roll back queue removal so transient GitHub API errors never lose a draft
+          list.unshift(chosen);
+          state.dispatched = state.dispatched.filter((id) => id !== chosen.draft_id);
+          await saveState(env, state);
+          if (chatId) {
+            const errText = (await ghRes.text().catch(() => "")).slice(0, 250);
+            await tgApi(env, "sendMessage", {
+              chat_id: chatId,
+              text: `⚠️ [${kst.slotHHMM} 자동발행 호출 실패 · 큐 복구 완료] HTTP ${ghRes.status}\n초안: ${chosen.draft_id}\n${errText}`,
+            });
+          }
+          publishResult = { triggered: false, rolled_back: true, draft_id: chosen.draft_id, queue: queueKey, slot: kst.slotHHMM };
+        } else {
+          if (chatId) {
+            const label = queueKey === "global" ? "글로벌" : "일반";
+            await tgApi(env, "sendMessage", {
+              chat_id: chatId,
+              text: `⏰ [${kst.slotHHMM} ${label} 자동발행 시작]\n제목: ${chosen.title || chosen.draft_id}\n남은 대기: 일반 ${state.general.length}건 · 글로벌 ${state.global.length}건`,
+            });
+          }
+          publishResult = { triggered: true, draft_id: chosen.draft_id, queue: queueKey, slot: kst.slotHHMM };
+        }
+      }
     }
   }
 
-  return { triggered: ghRes.ok, draft_id: chosen.draft_id, queue: queueKey, slot: kst.slotHHMM };
+  // MacBook-offline Cloud Auto-Fallback: if either queue hits 0, trigger GitHub Actions Gemini 2-Pass
+  let cloudFallback = null;
+  if (
+    (state.general.length === 0 || state.global.length === 0) &&
+    nowMs - (state.last_cloud_fallback_ms || 0) >= CLOUD_FALLBACK_COOLDOWN_MS
+  ) {
+    const fallbackQueue = state.general.length === 0 ? "general" : "global";
+    const fbRes = await triggerGithubCloudFallback(env, fallbackQueue);
+    if (fbRes.ok) {
+      state.last_cloud_fallback_ms = nowMs;
+      await saveState(env, state);
+      stateDirty = false;
+      cloudFallback = { triggered: true, queue: fallbackQueue };
+      if (chatId) {
+        await tgApi(env, "sendMessage", {
+          chat_id: chatId,
+          text:
+            `☁️ [클라우드 자동 보충 시작]\n` +
+            `${fallbackQueue === "global" ? "글로벌" : "일반"} 큐가 0건이라 GitHub Actions(Gemini)에서 대체 초안을 생성·적재합니다.\n` +
+            `(로컬 맥북이 꺼져 있어도 발행이 이어집니다)`,
+        });
+      }
+    } else {
+      cloudFallback = { triggered: false, queue: fallbackQueue, status: fbRes.status };
+    }
+  }
+
+  if (stateDirty) {
+    await saveState(env, state);
+  }
+  return cloudFallback ? { ...publishResult, cloud_fallback: cloudFallback } : publishResult;
 }
 
 export default {
@@ -380,6 +466,7 @@ export default {
     if (
       url.pathname === "/queue/status" ||
       url.pathname === "/queue/enqueue" ||
+      url.pathname === "/queue/enqueue-batch" ||
       url.pathname === "/queue/ack-manual" ||
       url.pathname === "/queue/config"
     ) {
@@ -472,6 +559,53 @@ export default {
         );
       }
 
+      if (request.method === "POST" && url.pathname === "/queue/enqueue-batch") {
+        let body;
+        try {
+          body = await request.json();
+        } catch {
+          return new Response("Bad Request", { status: 400 });
+        }
+        const items = Array.isArray(body?.items) ? body.items : [];
+        const state = await loadState(env);
+        state.general = pruneStale(state.general, nowMs);
+        state.global = pruneStale(state.global, nowMs);
+        let added = 0;
+
+        for (const item of items) {
+          const draftId = String(item?.draft_id || "").trim();
+          const queueType = item?.queue_type === "global" ? "global" : "general";
+          if (!draftId || !/^[A-Za-z0-9_-]{1,50}$/.test(draftId)) continue;
+          if (state.dispatched.includes(draftId)) continue;
+          const exists =
+            state.general.some((x) => x.draft_id === draftId) ||
+            state.global.some((x) => x.draft_id === draftId);
+          if (exists) continue;
+          state[queueType].push({
+            draft_id: draftId,
+            title: String(item?.title || ""),
+            category: String(item?.category || ""),
+            issue_cluster: String(item?.issue_cluster || ""),
+            track: item?.track === "buzz" ? "buzz" : "core",
+            created_kst: String(item?.created_kst || getKstInfo(nowMs).dateTimeStr),
+            enqueued_at: nowMs,
+          });
+          added += 1;
+        }
+        if (added > 0) {
+          await saveState(env, state);
+        }
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            added,
+            general_count: state.general.length,
+            global_count: state.global.length,
+          }),
+          { headers: { "Content-Type": "application/json" } },
+        );
+      }
+
       if (request.method === "POST" && url.pathname === "/queue/enqueue") {
         let body;
         try {
@@ -498,6 +632,7 @@ export default {
               title: String(body?.title || ""),
               category: String(body?.category || ""),
               issue_cluster: String(body?.issue_cluster || ""),
+              track: body?.track === "buzz" ? "buzz" : "core",
               created_kst: String(body?.created_kst || getKstInfo(nowMs).dateTimeStr),
               enqueued_at: nowMs,
             });

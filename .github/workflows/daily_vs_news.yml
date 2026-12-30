@@ -1,8 +1,8 @@
 name: Daily VS News (Preview & Approve)
 
 on:
-  # 정기 자동 생산은 로컬 Antigravity Ultra 자동화 + Cloudflare Worker 하루 8건 스케줄러가 담당합니다.
-  # 아래 workflow_dispatch는 수동 실행 및 텔레그램 '/주제 <키워드>' 리모컨용으로 유지됩니다.
+  # 정기 자동 생산은 로컬 Antigravity Ultra 자동화 + Cloudflare Worker 하루 12건 스케줄러가 담당합니다.
+  # 아래 workflow_dispatch는 수동 실행, '/주제 <키워드>', 맥북 꺼짐 시 클라우드 자동 보충용입니다.
   workflow_dispatch:
     inputs:
       manual_topic:
@@ -13,6 +13,14 @@ on:
         description: '텔레그램 승인 없이 바로 발행 (true / false)'
         required: false
         default: 'false'
+      enqueue_mode:
+        description: '생성 후 Cloudflare 예약 큐에 자동 적재 (true / false)'
+        required: false
+        default: 'false'
+      topic_mode:
+        description: '수집 모드 (general / global)'
+        required: false
+        default: 'general'
 
 permissions:
   contents: write
@@ -46,10 +54,14 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           ALLOWED_USER_ID: ${{ secrets.ALLOWED_USER_ID }}
+          TELEGRAM_WEBHOOK_SECRET: ${{ secrets.TELEGRAM_WEBHOOK_SECRET }}
+          WEBHOOK_BASE_URL: ${{ vars.WEBHOOK_BASE_URL }}
           NAVER_API_HUB_KEY_ID: ${{ secrets.NAVER_API_HUB_KEY_ID }}
           NAVER_API_HUB_KEY: ${{ secrets.NAVER_API_HUB_KEY }}
           PAGES_BASE_URL: ${{ vars.PAGES_BASE_URL }}
           APPROVAL_MODE: 'webhook'
           MANUAL_TOPIC: ${{ github.event.inputs.manual_topic || '' }}
           AUTO_PUBLISH: ${{ github.event.inputs.auto_publish || 'false' }}
+          ENQUEUE_MODE: ${{ github.event.inputs.enqueue_mode || 'false' }}
+          TOPIC_MODE: ${{ github.event.inputs.topic_mode || 'general' }}
         run: python scripts/run_pipeline.py

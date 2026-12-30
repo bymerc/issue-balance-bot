@@ -29,6 +29,7 @@ def _enqueue_worker(meta: dict[str, Any], queue_type: str) -> dict[str, Any]:
         "title": meta["vs_json"]["s1Title"],
         "category": meta.get("category", ""),
         "issue_cluster": meta.get("issue_cluster", ""),
+        "track": meta.get("track", "core"),
         "created_kst": meta.get("created_kst", ""),
         "queue_type": queue_type,
     }
@@ -47,6 +48,43 @@ def _enqueue_worker(meta: dict[str, Any], queue_type: str) -> dict[str, Any]:
                 raise
             time.sleep(2 * attempt)
     raise RuntimeError("Failed to enqueue draft")
+
+
+def _enqueue_worker_batch(items: list[tuple[dict[str, Any], str]]) -> dict[str, Any]:
+    base_url = (os.getenv("WEBHOOK_BASE_URL") or DEFAULT_WORKER_URL).rstrip("/")
+    secret = os.environ["TELEGRAM_WEBHOOK_SECRET"]
+    payload_items = [
+        {
+            "draft_id": meta["draft_id"],
+            "title": meta["vs_json"]["s1Title"],
+            "category": meta.get("category", ""),
+            "issue_cluster": meta.get("issue_cluster", ""),
+            "track": meta.get("track", "core"),
+            "created_kst": meta.get("created_kst", ""),
+            "queue_type": queue_type,
+        }
+        for meta, queue_type in items
+    ]
+    for attempt in range(1, 4):
+        try:
+            r = requests.post(
+                f"{base_url}/queue/enqueue-batch",
+                headers={"X-Admin-Secret": secret, "Content-Type": "application/json"},
+                json={"items": payload_items},
+                timeout=20,
+            )
+            if r.status_code == 404:
+                last_res: dict[str, Any] = {}
+                for meta, queue_type in items:
+                    last_res = _enqueue_worker(meta, queue_type)
+                return last_res
+            r.raise_for_status()
+            return r.json()
+        except requests.RequestException:
+            if attempt == 3:
+                raise
+            time.sleep(2 * attempt)
+    raise RuntimeError("Failed to batch-enqueue drafts")
 
 
 def _git_commit_and_push(msg: str) -> None:
@@ -123,6 +161,7 @@ def run() -> None:
             "created_kst": datetime.now(KST).strftime("%Y-%m-%d %H:%M"),
             "category": vs_json.get("category", ""),
             "issue_cluster": vs_json.get("issueCluster", ""),
+            "track": "buzz" if vs_json.get("track") == "buzz" else "core",
             "queue_type": queue_type,
             "is_update": bool(vs_json.get("isUpdate", False)),
             "caption": render_res["caption"],
@@ -140,19 +179,20 @@ def run() -> None:
     # Commit & push rendered PNGs + archives before enqueuing so GitHub Pages starts building immediately
     _git_commit_and_push(f"render: {', '.join(processed_ids)}")
 
-    # Enqueue into Cloudflare KV and send Opt-out Telegram previews
-    for saved_pngs, meta, queue_type, _ in pending_notifications:
-        q_res = _enqueue_worker(meta, queue_type)
-        q_cnt = q_res.get("global_count", 1) if queue_type == "global" else q_res.get("general_count", 1)
-        send_queued_preview(
-            png_paths=saved_pngs,
-            caption=meta["caption"],
-            topic_tag=meta["topic_tag"],
-            draft_id=meta["draft_id"],
-            queue_type=queue_type,
-            queue_count=q_cnt,
-        )
-        print(f"Enqueued & notified: {meta['draft_id']} ({queue_type}, count={q_cnt})")
+    # Enqueue all rendered drafts atomically in one request, then send Opt-out Telegram previews
+    if pending_notifications:
+        q_res = _enqueue_worker_batch([(meta, queue_type) for _pngs, meta, queue_type, _ in pending_notifications])
+        for saved_pngs, meta, queue_type, _ in pending_notifications:
+            q_cnt = q_res.get("global_count", 1) if queue_type == "global" else q_res.get("general_count", 1)
+            send_queued_preview(
+                png_paths=saved_pngs,
+                caption=meta["caption"],
+                topic_tag=meta["topic_tag"],
+                draft_id=meta["draft_id"],
+                queue_type=queue_type,
+                queue_count=q_cnt,
+            )
+            print(f"Enqueued & notified: {meta['draft_id']} ({queue_type}, track={meta.get('track', 'core')}, count={q_cnt})")
 
 
 def main() -> None:

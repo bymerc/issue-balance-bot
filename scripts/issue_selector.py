@@ -102,9 +102,15 @@ NON_VS_CRIME_ACCIDENT_RE = re.compile(
     r"살인|폭행|성폭행|낙서하고|불\s*지른|음주운전|절도|사기\s*혐의\s*구속)",
     re.IGNORECASE,
 )
+BUZZ_LIFESTYLE_SIGNALS = (
+    "소비자", "직장인", "자영업", "배달", "팁", "키오스크", "갑질", "유튜브",
+    "인플루언서", "연예인", "커뮤니티", "세대", "불매", "표절", "리뷰", "구독",
+    "요금", "공연", "팬", "sns", "논란", "갑론을박", "뭇매", "옹호",
+    "문화", "생활", "트렌드", "방송", "예능", "영화", "게임", "스포츠",
+)
+
 NON_VS_SPECTACLE_RE = re.compile(
-    r"(죽여달라|군복\s*입고|빌어먹을|생포되느니|지하벙커|정신\s*나간|열애|이혼|깜짝\s*고백|"
-    r"소셜픽|가수\s+|연예|공연\s*취소|미얀마\s*공연|"
+    r"(죽여달라|군복\s*입고|빌어먹을|생포되느니|지하벙커|정신\s*나간|깜짝\s*고백|"
     r"life\s+goes\s+on|picture\s+show|in\s+pictures|best\s+of\s+202)",
     re.IGNORECASE,
 )
@@ -329,7 +335,16 @@ def validate_category_fit(category: str, title: str, issue_cluster: str, summary
     return category
 
 
-def _score_vs_suitability(titles: list[str], summaries: list[str]) -> tuple[float, list[str]]:
+def _classify_issue_track(groups: list[str], titles: list[str], summaries: list[str]) -> str:
+    joined_all = f"{' '.join(titles)} {' '.join(summaries[:5])}".lower()
+    policy_hits = sum(1 for kw in VS_POLICY_SIGNALS if kw.lower() in joined_all)
+    buzz_hits = sum(1 for kw in BUZZ_LIFESTYLE_SIGNALS if kw.lower() in joined_all)
+    if "화제/생활" in groups or (buzz_hits >= 2 and policy_hits <= 1):
+        return "buzz"
+    return "core"
+
+
+def _score_vs_suitability(titles: list[str], summaries: list[str], track: str = "core") -> tuple[float, list[str]]:
     """Score 0..30 for how well a cluster fits a Pro/Con (VS) neutral debate card."""
     joined_titles = " ".join(titles)
     joined_all = f"{joined_titles} {' '.join(summaries[:5])}".lower()
@@ -337,10 +352,15 @@ def _score_vs_suitability(titles: list[str], summaries: list[str]) -> tuple[floa
 
     policy_hits = sum(1 for kw in VS_POLICY_SIGNALS if kw.lower() in joined_all)
     clash_hits = sum(1 for kw in VS_CLASH_SIGNALS if kw.lower() in joined_all)
+    buzz_hits = sum(1 for kw in BUZZ_LIFESTYLE_SIGNALS if kw.lower() in joined_all)
 
     score = 8.0 + min(12.0, policy_hits * 2.5) + min(10.0, clash_hits * 2.5)
+    if track == "buzz":
+        score = max(score, 10.0 + min(10.0, buzz_hits * 2.0) + min(10.0, clash_hits * 2.5))
     if policy_hits >= 2 and clash_hits >= 1:
         flags.append("강한 찬반·정책 쟁점")
+    elif track == "buzz" and (clash_hits >= 1 or buzz_hits >= 2):
+        flags.append("화제·생활 갑론을박")
 
     if NON_VS_SETTLED_RE.search(joined_titles):
         score -= 10.0
@@ -401,7 +421,7 @@ def _compute_category_balance_bonuses(
     posted_history: list[dict[str, Any]],
     queued_items: list[dict[str, Any]],
 ) -> tuple[dict[str, float], dict[str, int], str]:
-    recent = list(posted_history[-8:]) + list(queued_items)
+    recent = list(posted_history[-12:]) + list(queued_items)
     counts = {c: 0 for c in CATEGORIES}
     last_cat = ""
     for row in recent:
@@ -471,8 +491,9 @@ def evaluate_and_rank_clusters(
     queued_items: list[dict[str, Any]] | None = None,
     topic_mode: str = "general",
     trusted_outlets: set[str] | None = None,
-    min_outlets: int = 3,
-    top_n: int = 8,
+    min_outlets: int = 2,
+    top_n: int = 18,
+    buzz_top_n: int = 6,
     now_dt: datetime | None = None,
     use_naver_trend: bool = True,
 ) -> dict[str, Any]:
@@ -585,10 +606,11 @@ def evaluate_and_rank_clusters(
             cross_bonus += 4.0
         buzz_score = round(min(30.0, trusted_cnt * 2.6 + len(groups) * 2.2 + cross_bonus), 1)
 
-        # Axis 2: VS Debate Suitability (0..30)
+        # Axis 2: Track classification (core 80% vs buzz/lifestyle 20%) & VS Suitability (0..30)
         titles = [strip_headline_noise(a.get("title", "")) for a in cl["articles"][:10]]
         summaries = [a.get("summary", "") for a in cl["articles"][:6] if a.get("summary")]
-        vs_score, vs_flags = _score_vs_suitability(titles, summaries)
+        track = "core" if topic_mode == "global" else _classify_issue_track(groups, titles, summaries)
+        vs_score, vs_flags = _score_vs_suitability(titles, summaries, track=track)
 
         # Axis 3 & 4: Freshness (0..15) + Evidence (0..10)
         freshness_score = _score_freshness(cl["articles"], now)
@@ -630,6 +652,7 @@ def evaluate_and_rank_clusters(
         evaluated.append({
             "topic": rep_title,
             "category": category,
+            "track": track,
             "score": total_score,
             "score_detail": {
                 "buzz": buzz_score,
@@ -662,8 +685,10 @@ def evaluate_and_rank_clusters(
     trend_api_enabled = bool(use_naver_trend and is_trend_api_configured())
     trend_scored_count = 0
     if trend_api_enabled:
-        trend_targets = (fresh_pool + update_pool)[:12]
-        trend_map = fetch_naver_search_trends(trend_targets, days=7, max_candidates=12)
+        core_targets = [c for c in (fresh_pool + update_pool) if c.get("track") != "buzz"][:10]
+        buzz_targets = [c for c in (fresh_pool + update_pool) if c.get("track") == "buzz"][:4]
+        trend_targets = core_targets + buzz_targets
+        trend_map = fetch_naver_search_trends(trend_targets, days=7, max_candidates=14)
         for cand in trend_targets:
             tinfo = trend_map.get(cand["topic"])
             if not tinfo:
@@ -674,18 +699,21 @@ def evaluate_and_rank_clusters(
         fresh_pool.sort(key=lambda c: c["score"], reverse=True)
         update_pool.sort(key=lambda c: c["score"], reverse=True)
 
-    # Step 5: Build balanced candidate slate
+    # Step 5: Build balanced candidate slate (core 80% + separate buzz/lifestyle 20% pool)
+    fresh_core = [c for c in fresh_pool if c.get("track") != "buzz"]
+    fresh_buzz = [c for c in fresh_pool if c.get("track") == "buzz"]
+    recommended_buzz: list[dict[str, Any]] = fresh_buzz[:buzz_top_n]
     recommended: list[dict[str, Any]] = []
     if topic_mode == "general":
-        # Guarantee up to 2 top fresh candidates per category so no single field (like 정치) crowds out others
+        # Guarantee up to 4 top fresh candidates per category so no single field crowds out others
         by_cat: dict[str, list[dict[str, Any]]] = {c: [] for c in CATEGORIES}
-        for cand in fresh_pool:
+        for cand in (fresh_core if len(fresh_core) >= 8 else fresh_pool):
             by_cat[cand["category"]].append(cand)
 
         used_topics: set[str] = set()
         # Round-robin across categories ordered by balance need (most underrepresented first!)
         cat_order = sorted(CATEGORIES, key=lambda c: bal_bonuses.get(c, 0.0), reverse=True)
-        for slot_idx in range(2):
+        for slot_idx in range(4):
             for cat in cat_order:
                 if slot_idx < len(by_cat[cat]):
                     item = by_cat[cat][slot_idx]
@@ -697,7 +725,7 @@ def evaluate_and_rank_clusters(
                 break
 
         # Backfill remaining slots with highest-scoring fresh issues, then update candidates
-        for cand in fresh_pool:
+        for cand in fresh_core + fresh_pool:
             if len(recommended) >= top_n:
                 break
             if cand["topic"] not in used_topics:
@@ -715,6 +743,7 @@ def evaluate_and_rank_clusters(
 
     return {
         "recommended_issues": recommended,
+        "recommended_buzz_issues": recommended_buzz,
         "filtered_blocked": [
             {
                 "topic": b["topic"],

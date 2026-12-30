@@ -9,22 +9,40 @@ import subprocess
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 
 import requests
 
 from collect_news import collect_articles_with_pool, load_posted_history, load_recent_archive_drafts
 from render_cards import render_three_slides
+from render_incoming import _enqueue_worker_batch
 from summarize_2pass import generate_vs_news_json
 from telegram_bot import (
     send_error_alert,
     send_preview_and_wait_approval,
     send_preview_only,
+    send_queued_preview,
     send_text,
 )
 from threads_api import publish_carousel
 
 KST = timezone(timedelta(hours=9))
 ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_WORKER_URL = "https://issue-balance-telegram-webhook.bymerc-issue-balance.workers.dev"
+
+
+def _fetch_queued_items() -> list[dict[str, Any]]:
+    secret = os.getenv("TELEGRAM_WEBHOOK_SECRET", "").strip()
+    if not secret:
+        return []
+    base_url = (os.getenv("WEBHOOK_BASE_URL") or DEFAULT_WORKER_URL).rstrip("/")
+    try:
+        r = requests.get(f"{base_url}/queue/status", headers={"X-Admin-Secret": secret}, timeout=15)
+        r.raise_for_status()
+        data = r.json()
+        return list(data.get("general", [])) + list(data.get("global", []))
+    except Exception:
+        return []
 
 
 def _build_ascii_draft_id(title: str) -> str:
@@ -95,21 +113,28 @@ def _record_posted(
 def run() -> None:
     manual_topic = os.getenv("MANUAL_TOPIC", "").strip()
     auto_publish = os.getenv("AUTO_PUBLISH", "false").lower() == "true"
+    enqueue_mode = os.getenv("ENQUEUE_MODE", "false").lower() == "true"
+    topic_mode = "global" if os.getenv("TOPIC_MODE", "general").strip().lower() == "global" else "general"
     theme = os.getenv("CARD_THEME", "light")
     pages_base_url = os.environ["PAGES_BASE_URL"].rstrip("/")
 
     history_path = ROOT / "data" / "posted_history.json"
-    posted_history = load_posted_history(history_path)
+    posted_history = load_posted_history(history_path, limit=60)
     recent_drafts = load_recent_archive_drafts(ROOT / "drafts" / "archive", days=5)
+    queued_items = _fetch_queued_items() if enqueue_mode else []
 
     collected = collect_articles_with_pool(
+        max_total=72,
+        topic_mode=topic_mode,
         posted_history=posted_history,
         recent_drafts=recent_drafts,
+        queued_items=queued_items,
     )
     articles = collected["articles"]
     full_pool = collected["full_pool"]
     trending_clusters = collected["recommended_issues"]
-    print(f"[Collect] stats={json.dumps(collected['stats'], ensure_ascii=False)}")
+    buzz_clusters = collected.get("recommended_buzz_issues", [])
+    print(f"[Collect] mode={topic_mode} stats={json.dumps(collected['stats'], ensure_ascii=False)}")
     if not articles:
         raise RuntimeError("No recent news articles collected from RSS feeds.")
 
@@ -120,6 +145,7 @@ def run() -> None:
         recent_drafts=recent_drafts,
         full_pool=full_pool,
         trending_clusters=trending_clusters,
+        buzz_clusters=buzz_clusters,
     )
 
     draft_dir = ROOT / "drafts" / "latest"
@@ -151,6 +177,8 @@ def run() -> None:
         "created_kst": datetime.now(KST).strftime("%Y-%m-%d %H:%M"),
         "category": vs_json.get("category", ""),
         "issue_cluster": vs_json.get("issueCluster", ""),
+        "track": "buzz" if vs_json.get("track") == "buzz" else "core",
+        "queue_type": topic_mode,
         "is_update": bool(vs_json.get("isUpdate", False)),
         "caption": render_res["caption"],
         "topic_tag": vs_json.get("threadsTopicTag", "시사"),
@@ -166,6 +194,20 @@ def run() -> None:
     _git_push_media(f"draft: {draft_id}")
 
     approval_mode = os.getenv("APPROVAL_MODE", "webhook").strip().lower()
+
+    if enqueue_mode and not auto_publish:
+        q_res = _enqueue_worker_batch([(meta, topic_mode)])
+        q_cnt = q_res.get("global_count", 1) if topic_mode == "global" else q_res.get("general_count", 1)
+        send_queued_preview(
+            png_paths=render_res["png_paths"],
+            caption=meta["caption"],
+            topic_tag=meta["topic_tag"],
+            draft_id=draft_id,
+            queue_type=topic_mode,
+            queue_count=q_cnt,
+        )
+        print(f"[CloudFallback] Enqueued & notified: {draft_id} ({topic_mode}, track={meta['track']}, count={q_cnt})")
+        return
 
     if auto_publish:
         decision = "approved"

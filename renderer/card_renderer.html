@@ -336,7 +336,8 @@
       s3ThirdPoints: '헌재: 전원 심리 착수, 정식 기피 신청 시 재논의 여지\n학생 측: 49개 대학 결의(29일 오전 기준)·교복행진, 정당 개입 배제 명시',
       s3Dissent: '여야 모두 탄핵 정국 대응을 두고 내부 이견 표출',
       s3Schedule: '정식 기피 신청 여부 · 법관 증인 채택 및 심리 일정',
-      footer: '판단은 독자의 몫'
+      footer: '판단은 독자의 몫',
+      threadsCaption: ''
     };
 
     const EMPTY_DATA = {
@@ -366,7 +367,8 @@
       s3ThirdPoints: '별도 주체 핵심 입장 1\n별도 주체 핵심 입장 2',
       s3Dissent: '내부 이견이나 추가 변수',
       s3Schedule: '앞으로 지켜볼 핵심 일정·변수',
-      footer: '판단은 독자의 몫'
+      footer: '판단은 독자의 몫',
+      threadsCaption: ''
     };
 
     const THEMES = {
@@ -512,6 +514,8 @@
     }
 
     function buildThreadsCaption() {
+      const custom = (state.threadsCaption || '').trim();
+      if (custom) return custom.slice(0, 490);
       return `[VS 뉴스] ${state.s1Title}\n\n옆으로 넘겨 양쪽 핵심 주장을 한눈에 비교해 보세요.\n여러분은 어느 쪽 논리에 더 공감하시나요?`;
     }
 

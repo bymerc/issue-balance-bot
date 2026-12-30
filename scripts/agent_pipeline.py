@@ -2,9 +2,11 @@
 
 Subcommands:
   status            : Query Cloudflare Worker KV queue status & compute refill needs
-  collect           : Fetch compact balanced RSS headlines + blocked history + category balance
+  collect           : Fetch compact balanced RSS headlines + blocked history + category/track balance
   search            : Run Stage-2 cross-outlet search (max 2 per outlet) for chosen issue
   validate-and-push : Run external/internal duplicate gates, enforce schema, write drafts/incoming & push
+  list-published-media  : List published docs/media/* folders ready for Google Drive archival (protects KV queue)
+  prune-backed-up-media : Delete Drive-backed-up published docs/media/* folders from GitHub (keeps archive JSON)
 """
 from __future__ import annotations
 
@@ -13,6 +15,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
@@ -39,8 +42,8 @@ from issue_selector import (  # noqa: E402
 
 KST = timezone(timedelta(hours=9))
 DEFAULT_WORKER_URL = "https://issue-balance-telegram-webhook.bymerc-issue-balance.workers.dev"
-TARGET_GENERAL = 3
-TARGET_GLOBAL = 2
+TARGET_GENERAL = 8
+TARGET_GLOBAL = 3
 
 CATEGORY_TO_TAG = {
     "정치": "정치뉴스",
@@ -107,8 +110,9 @@ def fetch_queue_status() -> dict[str, Any]:
     data["effective_global_count"] = eff_glob
     data["need_general"] = max(0, TARGET_GENERAL - eff_gen)
     data["need_global"] = max(0, TARGET_GLOBAL - eff_glob)
-    # Quota-efficient batch trigger: immediate for manual topics, or batch-fill when general <= 1 or global == 0
-    data["should_refill"] = (len(manual_reqs) > 0) or ((not data.get("paused", False)) and (eff_gen <= 1 or eff_glob == 0))
+    # Quota-efficient batch trigger with large buffer for MacBook portability:
+    # immediate for manual topics, or batch-fill when general <= 4 or global <= 1
+    data["should_refill"] = (len(manual_reqs) > 0) or ((not data.get("paused", False)) and (eff_gen <= 4 or eff_glob <= 1))
     return data
 
 
@@ -133,7 +137,7 @@ def cmd_ack_manual(args: argparse.Namespace) -> None:
 def cmd_collect(args: argparse.Namespace) -> None:
     subprocess.run(["git", "pull", "--rebase", "--autostash", "origin", "main"], cwd=ROOT, capture_output=True, check=False)
 
-    posted = load_posted_history(ROOT / "data" / "posted_history.json", limit=25)
+    posted = load_posted_history(ROOT / "data" / "posted_history.json", limit=60)
     recent_drafts = load_recent_archive_drafts(ROOT / "drafts" / "archive", days=5)
     try:
         q_status = fetch_queue_status()
@@ -144,7 +148,7 @@ def cmd_collect(args: argparse.Namespace) -> None:
     collected = collect_articles_with_pool(
         max_per_feed=6,
         lookback_hours=30,
-        max_total=52,
+        max_total=72,
         topic_mode=args.mode,
         posted_history=posted,
         recent_drafts=recent_drafts,
@@ -153,15 +157,22 @@ def cmd_collect(args: argparse.Namespace) -> None:
     articles = collected["articles"]
     full_pool = collected["full_pool"]
     recommended_issues = collected["recommended_issues"]
+    recommended_buzz_issues = collected.get("recommended_buzz_issues", [])
     filtered_blocked = collected["filtered_blocked"]
     collection_stats = collected["stats"]
 
-    # Category counts over last 8 posted + queued items
+    # Category counts over last 12 posted + queued items
     counts = {c: 0 for c in CATEGORIES}
-    for row in (posted[-8:] + queued_items):
+    for row in (posted[-12:] + queued_items):
         c = row.get("category", "")
         if c in counts:
             counts[c] += 1
+
+    # Track counts (core 80% vs buzz/lifestyle 20%) over last 10 posted + queued items
+    track_counts = {"core": 0, "buzz": 0}
+    for row in (posted[-10:] + queued_items):
+        t = "buzz" if row.get("track") == "buzz" else "core"
+        track_counts[t] += 1
 
     # Ultra-compact 1-line headline list to minimize Ultra quota tokens
     compact_lines = [
@@ -170,7 +181,7 @@ def cmd_collect(args: argparse.Namespace) -> None:
     ]
     blocked_summary = []
     seen_b: set[str] = set()
-    for row in (posted[-15:] + recent_drafts + queued_items):
+    for row in (posted[-30:] + recent_drafts + queued_items):
         label = (row.get("issue_cluster") or row.get("title") or "").strip()
         if label and label not in seen_b:
             seen_b.add(label)
@@ -181,7 +192,9 @@ def cmd_collect(args: argparse.Namespace) -> None:
         "collected_kst": datetime.now(KST).strftime("%Y-%m-%d %H:%M"),
         "collection_stats": collection_stats,
         "category_counts_recent": counts,
+        "track_counts_recent": track_counts,
         "recommended_issues": recommended_issues,
+        "recommended_buzz_issues": recommended_buzz_issues,
         "filtered_blocked": filtered_blocked,
         "blocked_issues": blocked_summary,
         "headlines": compact_lines,
@@ -199,7 +212,9 @@ def cmd_collect(args: argparse.Namespace) -> None:
         "bundle_path": str(out_path),
         "collection_stats": collection_stats,
         "category_counts_recent": counts,
+        "track_counts_recent": track_counts,
         "recommended_issues": recommended_issues,
+        "recommended_buzz_issues": recommended_buzz_issues,
         "filtered_blocked": filtered_blocked,
         "blocked_issues": blocked_summary,
         "headlines": compact_lines,
@@ -270,12 +285,17 @@ def cmd_validate_and_push(args: argparse.Namespace) -> None:
     data["category"] = category
     data["issueCluster"] = issue_cluster
     data["queueType"] = "global" if args.queue == "global" else "general"
-    if not data.get("threadsTopicTag"):
-        data["threadsTopicTag"] = CATEGORY_TO_TAG.get(category, "시사")
+    data["track"] = "buzz" if str(data.get("track", "")).strip().lower() == "buzz" else "core"
+
+    raw_tag = re.sub(r"[#.&]+", "", str(data.get("threadsTopicTag") or "")).strip()[:30]
+    data["threadsTopicTag"] = raw_tag if raw_tag else CATEGORY_TO_TAG.get(category, "시사")
+    custom_caption = str(data.get("threadsCaption") or "").strip()
+    if custom_caption:
+        data["threadsCaption"] = custom_caption[:490]
 
     # 3. Unified compound/concept-aware external duplicate check (posted, 5d archive, live KV queue)
     if not args.allow_update:
-        posted = load_posted_history(ROOT / "data" / "posted_history.json", limit=30)
+        posted = load_posted_history(ROOT / "data" / "posted_history.json", limit=60)
         recent_drafts = load_recent_archive_drafts(ROOT / "drafts" / "archive", days=5)
         try:
             qs = fetch_queue_status()
@@ -324,6 +344,114 @@ def cmd_validate_and_push(args: argparse.Namespace) -> None:
     print(json.dumps({"ok": True, "draft_id": draft_id, "queue_type": data["queueType"], "title": data["s1Title"]}, ensure_ascii=False))
 
 
+def _safe_folder_slug(title: str) -> str:
+    slug = re.sub(r"[^0-9A-Za-z가-힣\s]", "", title or "issue").strip()
+    slug = re.sub(r"\s+", "_", slug)[:28].strip("_")
+    return slug or "issue"
+
+
+def _load_queued_ids() -> set[str]:
+    qs = fetch_queue_status()
+    return {
+        str(item.get("draft_id"))
+        for item in (list(qs.get("general", [])) + list(qs.get("global", [])))
+        if item.get("draft_id")
+    }
+
+
+def cmd_list_published_media(_args: argparse.Namespace) -> None:
+    subprocess.run(["git", "pull", "--rebase", "--autostash", "origin", "main"], cwd=ROOT, capture_output=True, check=False)
+    media_root = ROOT / "docs" / "media"
+    archive_dir = ROOT / "drafts" / "archive"
+    hist_path = ROOT / "data" / "posted_history.json"
+    posted = json.loads(hist_path.read_text(encoding="utf-8")).get("posted", []) if hist_path.exists() else []
+
+    by_id = {str(p.get("draft_id")): p for p in posted if p.get("draft_id")}
+    by_title = {re.sub(r"\s+", "", str(p.get("title", ""))): p for p in posted if p.get("title")}
+    queued_ids = _load_queued_ids()
+
+    ready: list[dict[str, Any]] = []
+    queued_protected: list[str] = []
+    other_unpublished: list[str] = []
+
+    if media_root.exists():
+        for d in sorted(p for p in media_root.iterdir() if p.is_dir()):
+            did = d.name
+            if did in queued_ids:
+                queued_protected.append(did)
+                continue
+            arch_path = archive_dir / f"{did}.json"
+            arch_meta: dict[str, Any] = {}
+            if arch_path.exists():
+                try:
+                    arch_meta = json.loads(arch_path.read_text(encoding="utf-8"))
+                except Exception:
+                    arch_meta = {}
+            arch_title = str((arch_meta.get("vs_json") or {}).get("s1Title") or "")
+            arch_title_norm = re.sub(r"\s+", "", arch_title)
+
+            matched_post = by_id.get(did) or (by_title.get(arch_title_norm) if arch_title_norm else None)
+            if not matched_post:
+                other_unpublished.append(did)
+                continue
+
+            date_str = str(matched_post.get("date") or arch_meta.get("created_kst") or "")
+            date_compact = re.sub(r"[^0-9]", "", date_str)[:8] or did[7:15]
+            month_str = f"{date_compact[:4]}-{date_compact[4:6]}" if len(date_compact) >= 6 else "unknown"
+            title = str(matched_post.get("title") or arch_title or did)
+            png_files = sorted(str(p) for p in d.glob("*.png"))
+            ready.append({
+                "draft_id": did,
+                "title": title,
+                "date": date_str,
+                "month": month_str,
+                "folder_name": f"{date_compact}_{_safe_folder_slug(title)}",
+                "media_dir": str(d),
+                "png_files": png_files,
+                "archive_json": str(arch_path) if arch_path.exists() else "",
+            })
+
+    print(
+        json.dumps(
+            {
+                "published_ready_for_drive": ready,
+                "queued_protected": queued_protected,
+                "other_unpublished": other_unpublished,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
+
+
+def cmd_prune_backed_up_media(args: argparse.Namespace) -> None:
+    queued_ids = _load_queued_ids()
+    protected_hits = [did for did in args.ids if did in queued_ids]
+    if protected_hits:
+        print(f"REFUSED: Draft IDs still in live KV queue: {protected_hits}", file=sys.stderr)
+        raise SystemExit(5)
+
+    media_root = ROOT / "docs" / "media"
+    removed: list[str] = []
+    for did in args.ids:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", did):
+            continue
+        target = media_root / did
+        if target.exists() and target.is_dir():
+            shutil.rmtree(target)
+            removed.append(did)
+
+    if removed and not args.no_push:
+        subprocess.run(["git", "add", "-A", "docs/media"], cwd=ROOT, check=True)
+        diff = subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=ROOT)
+        if diff.returncode != 0:
+            subprocess.run(["git", "commit", "-m", f"chore: prune Drive-archived media ({len(removed)} drafts)"], cwd=ROOT, check=True)
+            subprocess.run(["git", "pull", "--rebase", "--autostash", "origin", "main"], cwd=ROOT, check=True)
+            subprocess.run(["git", "push", "origin", "main"], cwd=ROOT, check=True)
+
+    print(json.dumps({"ok": True, "removed_count": len(removed), "removed": removed}, ensure_ascii=False))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Antigravity Ultra local pipeline CLI")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -350,6 +478,12 @@ def main() -> None:
     p_val.add_argument("--skip-internal-check", action="store_true")
     p_val.add_argument("--no-push", action="store_true")
 
+    sub.add_parser("list-published-media")
+
+    p_prn = sub.add_parser("prune-backed-up-media")
+    p_prn.add_argument("--ids", nargs="+", required=True)
+    p_prn.add_argument("--no-push", action="store_true")
+
     args = parser.parse_args()
     if args.cmd == "status":
         cmd_status(args)
@@ -361,6 +495,10 @@ def main() -> None:
         cmd_search(args)
     elif args.cmd == "validate-and-push":
         cmd_validate_and_push(args)
+    elif args.cmd == "list-published-media":
+        cmd_list_published_media(args)
+    elif args.cmd == "prune-backed-up-media":
+        cmd_prune_backed_up_media(args)
 
 
 if __name__ == "__main__":
