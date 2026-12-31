@@ -48,8 +48,8 @@ from issue_selector import (  # noqa: E402
 
 KST = timezone(timedelta(hours=9))
 DEFAULT_WORKER_URL = "https://issue-balance-telegram-webhook.bymerc-issue-balance.workers.dev"
-TARGET_GENERAL = 3
-TARGET_GLOBAL = 1
+TARGET_GENERAL = 6
+TARGET_GLOBAL = 2
 DEFAULT_MIN_PUBLISH_SCORE = 56.0
 
 CATEGORY_TO_TAG = {
@@ -102,6 +102,7 @@ def fetch_queue_status() -> dict[str, Any]:
     inc_dir = ROOT / "drafts" / "incoming"
     inc_gen = 0
     inc_glob = 0
+    inc_cats = {c: 0 for c in CATEGORIES}
     if inc_dir.exists():
         for p in inc_dir.glob("*.json"):
             try:
@@ -110,6 +111,9 @@ def fetch_queue_status() -> dict[str, Any]:
                     inc_glob += 1
                 else:
                     inc_gen += 1
+                ic = str(d.get("category") or "").strip()
+                if ic in inc_cats:
+                    inc_cats[ic] += 1
             except Exception:
                 pass
     eff_gen = gen_cnt + inc_gen
@@ -117,22 +121,72 @@ def fetch_queue_status() -> dict[str, Any]:
     manual_reqs = data.get("manual_requests") or []
     eff_policy = data.get("effective_policy") or {}
     min_publish_score = float(eff_policy.get("min_score", DEFAULT_MIN_PUBLISH_SCORE))
-    overnight_cap = int(eff_policy.get("overnight_cap", 0))
-    daily_cap = int(eff_policy.get("daily_cap", 2))
+    overnight_cap = int(eff_policy.get("overnight_cap", 1))
+    daily_cap = int(eff_policy.get("daily_cap", 4))
+
+    raw_today_cats = eff_policy.get("today_category_counts") or {}
+    today_category_counts = {c: int(raw_today_cats.get(c, 0) or 0) for c in CATEGORIES}
+    queued_category_counts = {c: inc_cats[c] for c in CATEGORIES}
+    for row in (list(data.get("general") or []) + list(data.get("global") or [])):
+        rc = str(row.get("category") or "").strip()
+        if rc in queued_category_counts:
+            queued_category_counts[rc] += 1
+    combined_category_counts = {
+        c: today_category_counts[c] + queued_category_counts[c] for c in CATEGORIES
+    }
+    missing_categories = sorted(
+        CATEGORIES,
+        key=lambda c: (combined_category_counts[c], today_category_counts[c], CATEGORIES.index(c)),
+    )
+
     data["manual_count"] = len(manual_reqs)
     data["effective_general_count"] = eff_gen
     data["effective_global_count"] = eff_glob
     data["min_publish_score"] = min_publish_score
     data["overnight_cap"] = overnight_cap
     data["daily_cap"] = daily_cap
+    data["today_category_counts"] = today_category_counts
+    data["queued_category_counts"] = queued_category_counts
+    data["combined_category_counts"] = combined_category_counts
+    data["missing_categories"] = missing_categories
     data["need_general"] = max(0, TARGET_GENERAL - eff_gen)
-    data["need_global"] = 0 if (overnight_cap == 0 and eff_glob >= 1) else max(0, TARGET_GLOBAL - eff_glob)
-    # Refill only when queue is genuinely low; do not force-fill when quality cutoff isn't met
+    data["need_global"] = max(0, TARGET_GLOBAL - eff_glob)
+    # Refill to keep 4–8/day capacity stocked across all 4 categories
     data["should_refill"] = (len(manual_reqs) > 0) or (
-        (not data.get("paused", False))
-        and (eff_gen <= 1 or (overnight_cap > 0 and eff_glob == 0))
+        (not data.get("paused", False)) and (eff_gen <= 3 or eff_glob == 0)
     )
     return data
+
+
+def _sync_daily_supply_to_worker(
+    mode: str,
+    publishable_count: int,
+    per_category: dict[str, int],
+) -> dict[str, Any] | None:
+    """Push today's publishable issue count to Cloudflare Worker /queue/supply (best-effort)."""
+    env = _load_dotenv()
+    secret = _admin_secret(env)
+    if not secret:
+        return None
+    now_kst = datetime.now(KST)
+    try:
+        r = requests.post(
+            f"{_worker_url(env)}/queue/supply",
+            headers={"X-Admin-Secret": secret, "Content-Type": "application/json"},
+            json={
+                "queue_type": "global" if mode == "global" else "general",
+                "publishable_count": int(max(0, publishable_count)),
+                "per_category": {c: int(max(0, per_category.get(c, 0))) for c in CATEGORIES},
+                "kst_date": now_kst.strftime("%Y-%m-%d"),
+                "updated_kst": now_kst.strftime("%Y-%m-%d %H:%M"),
+            },
+            timeout=10,
+        )
+        r.raise_for_status()
+        return r.json()
+    except Exception as exc:
+        print(f"[SupplySync] skipped ({type(exc).__name__}: {exc})", file=sys.stderr)
+        return None
 
 
 def cmd_status(_args: argparse.Namespace) -> None:
@@ -235,11 +289,42 @@ def cmd_collect(args: argparse.Namespace) -> None:
     below_floor_note = (
         f"품질 컷오프 {min_publish_score:g}점 미달 이슈는 억지로 생성하지 말고 건너뛰세요."
     )
+
+    # Count unique fresh candidates meeting min_publish_score and sync supply to Worker
+    seen_topics: set[str] = set()
+    publishable_per_category = {c: 0 for c in CATEGORIES}
+    publishable_count = 0
+    for item in (list(recommended_issues) + list(recommended_buzz_issues)):
+        topic_key = str(item.get("topic") or "").strip()
+        if not topic_key or topic_key in seen_topics:
+            continue
+        seen_topics.add(topic_key)
+        if item.get("dedup_status") != "fresh":
+            continue
+        try:
+            sc = float(item.get("score") or 0.0)
+        except (TypeError, ValueError):
+            sc = 0.0
+        if sc >= min_publish_score:
+            publishable_count += 1
+            ic = str(item.get("category") or "").strip()
+            if ic in publishable_per_category:
+                publishable_per_category[ic] += 1
+
+    worker_supply_sync = _sync_daily_supply_to_worker(args.mode, publishable_count, publishable_per_category)
+    today_category_counts = q_status.get("today_category_counts") or {c: 0 for c in CATEGORIES}
+    missing_categories = q_status.get("missing_categories") or list(CATEGORIES)
+
     bundle = {
         "mode": args.mode,
         "collected_kst": datetime.now(KST).strftime("%Y-%m-%d %H:%M"),
         "min_publish_score": min_publish_score,
         "below_floor_note": below_floor_note,
+        "publishable_count_above_floor": publishable_count,
+        "publishable_per_category": publishable_per_category,
+        "today_category_counts": today_category_counts,
+        "missing_categories": missing_categories,
+        "worker_supply_sync": worker_supply_sync,
         "collection_stats": collection_stats,
         "category_counts_recent": counts,
         "track_counts_recent": track_counts,
@@ -266,6 +351,11 @@ def cmd_collect(args: argparse.Namespace) -> None:
         "bundle_path": str(out_path),
         "min_publish_score": min_publish_score,
         "below_floor_note": below_floor_note,
+        "publishable_count_above_floor": publishable_count,
+        "publishable_per_category": publishable_per_category,
+        "today_category_counts": today_category_counts,
+        "missing_categories": missing_categories,
+        "worker_supply_sync": worker_supply_sync,
         "collection_stats": collection_stats,
         "category_counts_recent": counts,
         "track_counts_recent": track_counts,

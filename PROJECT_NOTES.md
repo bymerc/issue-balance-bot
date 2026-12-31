@@ -156,6 +156,20 @@
      - 유지: `c4b1dc`(비 미얀마 공연, 70점), `44bc8e`(반포현대 재초환, 68점), `5ac9d5`(태릉CC 6800가구, 64점), `9dff51`(트럼프 유료 SNS, 62점·주간 폴백).
      - 제외: `876e68`(어항 낚시), `fb97e2`(일몰법 이송 정쟁), `eb328a`(창신메모리).
 
+### 결정 ⑧ 당일 게시가능 공급 기반 일 4~8건 & 4분야 균등 분배 (2026-12-31)
+- **배경**: 결정 ⑦의 `Cold` 티어(`dailyCap: 2`, `minGapHours: 5`, `overnightCap: 0`)가 새벽 `03:00`·`05:30` 및 오전 `09:00`·`11:00` 슬롯을 전부 막아 채널 활성도가 지나치게 저하됨.
+- **원칙**: 조회수 기반 `minScore` 품질 컷오프(`Cold 56 · Warm 54 · Traction 52 · Scale 50`)는 유지하되, **일일 발행량은 당일 수집된 게시가능 이슈 공급량에 따라 최소 4건 ~ 최대 8건으로 동적 조절**하고 **4개 카테고리(`정치`, `경제·부동산`, `사회·교육·노동`, `IT·생활·국제`)를 균등 배분**.
+- **적용 사항 (`cloudflare_worker/src/index.js`, `scripts/agent_pipeline.py`, `gate.py`)**:
+  1. **공급량 동기화 (`POST /queue/supply`)**: `agent_pipeline.py collect` 실행 시 컷오프 이상 `fresh` 후보 수·카테고리별 분포를 Worker KV `daily_supply`에 기록. `supplyCount = max(reportedSupply, todayPublished + eligibleQueued)`를 `[4, 8]`로 클램핑.
+  2. **동적 간격·새벽 슬롯 (`computeDailyPolicy`)**:
+     - `≤4건`: 간격 `3h` · 새벽 `1건`
+     - `5건`: 간격 `2.5h` · 새벽 `1건`
+     - `6건`: 간격 `2h` · 새벽 `2건`
+     - `7~8건`: 간격 `1.5h` · 새벽 `2건`
+     - 크론 지터 보정 `MIN_GAP_GRACE_MS = 5분` 적용(`07:30:34` 발행 후 `11:00:00` 정상 진입).
+  3. **4분야 균등 선택 (`pickDraftIndexForSlot`)**: 당일 발행 적은 카테고리 → 직전 글과 다른 카테고리 → 슬롯 티어 → 점수 → FIFO 순으로 선정하며, 주간 슬롯에서 `IT·생활·국제`가 비어 있을 때 글로벌 큐 보충 허용. `publish_log`에 `category` 기록.
+  4. **버퍼 상향 & 부족 분야 우선 충전**: `TARGET_GENERAL=6 / TARGET_GLOBAL=2`, 충전 기준 `eff_gen <= 3 or eff_glob == 0`, `gate.py` 배치 상한 `gen<=4, glob<=2` 및 `missing_categories` 우선순위 프롬프트 주입.
+
 ---
 
 ## 4. `manual_topic` 수동 주제 지정 사용법

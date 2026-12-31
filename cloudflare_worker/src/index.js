@@ -9,6 +9,11 @@ const ALL_SLOTS = [
   ...GENERAL_SLOTS.map((t) => ({ time: t, queue: "general" })),
 ].sort((a, b) => a.time.localeCompare(b.time));
 
+const CATEGORIES = ["정치", "경제·부동산", "사회·교육·노동", "IT·생활·국제"];
+const DAILY_MIN_TARGET = 4;
+const DAILY_MAX_CAP = 8;
+const MIN_GAP_GRACE_MS = 5 * 60 * 1000; // 5m cron jitter grace so 07:30:34 doesn't miss 11:00:00
+
 const MAX_DRAFT_AGE_HOURS = 48;
 const MIN_OPTOUT_MINUTES = 10;
 const DRY_ALERT_AFTER_MS = 48 * 60 * 60 * 1000;
@@ -21,6 +26,47 @@ const CADENCE_TIERS = {
   traction: { tier: "traction", label: "안착(Traction)", dailyCap: 6, minGapHours: 2.5, minScore: 52, overnightCap: 1 },
   scale: { tier: "scale", label: "확장(Scale)", dailyCap: 8, minGapHours: 2, minScore: 50, overnightCap: 2 },
 };
+
+function defaultDailySupply() {
+  return {
+    kst_date: "",
+    general_publishable: 0,
+    global_publishable: 0,
+    total_publishable: 0,
+    per_category: {},
+    updated_kst: "",
+  };
+}
+
+function normalizeDailySupply(raw) {
+  const base = defaultDailySupply();
+  if (!raw || typeof raw !== "object") return base;
+  const genPub = Number.isFinite(Number(raw.general_publishable))
+    ? Math.max(0, Math.min(20, Math.floor(Number(raw.general_publishable))))
+    : 0;
+  const globPub = Number.isFinite(Number(raw.global_publishable))
+    ? Math.max(0, Math.min(20, Math.floor(Number(raw.global_publishable))))
+    : 0;
+  const totalRaw = Number(raw.total_publishable);
+  const totalPub = Number.isFinite(totalRaw)
+    ? Math.max(0, Math.min(20, Math.floor(totalRaw)))
+    : Math.min(20, genPub + globPub);
+  const perCategory = {};
+  if (raw.per_category && typeof raw.per_category === "object") {
+    for (const cat of CATEGORIES) {
+      const val = Number(raw.per_category[cat]);
+      if (Number.isFinite(val)) perCategory[cat] = Math.max(0, Math.floor(val));
+    }
+  }
+  return {
+    kst_date: String(raw.kst_date || ""),
+    general_publishable: genPub,
+    global_publishable: globPub,
+    total_publishable: totalPub,
+    per_category: perCategory,
+    updated_kst: String(raw.updated_kst || ""),
+  };
+}
 
 function defaultCadence() {
   return {
@@ -132,33 +178,94 @@ function summarizePublishLog(publishLog, todayStr) {
   let todayCount = 0;
   let todayOvernightCount = 0;
   let lastPublishTs = 0;
+  let lastCategory = "";
+  const todayCategoryCounts = {};
+  for (const c of CATEGORIES) todayCategoryCounts[c] = 0;
   for (const row of log) {
     const ts = Number(row?.ts || 0);
-    if (ts > lastPublishTs) lastPublishTs = ts;
+    const cat = String(row?.category || "").trim();
+    if (ts > lastPublishTs) {
+      lastPublishTs = ts;
+      lastCategory = cat;
+    }
     if (row?.kst_date === todayStr) {
       todayCount += 1;
       if (row?.queue === "global") todayOvernightCount += 1;
+      if (CATEGORIES.includes(cat)) todayCategoryCounts[cat] += 1;
     }
   }
-  return { todayCount, todayOvernightCount, lastPublishTs };
+  return { todayCount, todayOvernightCount, lastPublishTs, todayCategoryCounts, lastCategory };
+}
+
+export function computeDailyPolicy(state, nowMs = Date.now()) {
+  const kst = getKstInfo(nowMs);
+  const todayStr = kst.dateTimeStr.slice(0, 10);
+  const cadencePolicy = getCadencePolicy(state?.cadence);
+  const stats = summarizePublishLog(state?.publish_log, todayStr);
+  const generalList = Array.isArray(state?.general) ? state.general : [];
+  const globalList = Array.isArray(state?.global) ? state.global : [];
+  const eligibleGen = generalList.filter((x) => effectiveScore(x) >= cadencePolicy.minScore).length;
+  const eligibleGlob = globalList.filter((x) => effectiveScore(x) >= cadencePolicy.minScore).length;
+  const supply = normalizeDailySupply(state?.daily_supply);
+  const reportedSupply = supply.kst_date === todayStr ? Number(supply.total_publishable || 0) : 0;
+  const observedSupply = stats.todayCount + eligibleGen + eligibleGlob;
+  const supplyCount = Math.max(reportedSupply, observedSupply);
+  const dailyCap = Math.max(DAILY_MIN_TARGET, Math.min(DAILY_MAX_CAP, supplyCount));
+
+  let minGapHours = 3.0;
+  let overnightCap = 1;
+  if (dailyCap >= 7) {
+    minGapHours = 1.5;
+    overnightCap = 2;
+  } else if (dailyCap === 6) {
+    minGapHours = 2.0;
+    overnightCap = 2;
+  } else if (dailyCap === 5) {
+    minGapHours = 2.5;
+    overnightCap = 1;
+  } else {
+    minGapHours = 3.0;
+    overnightCap = 1;
+  }
+
+  return {
+    ...cadencePolicy,
+    dailyCap,
+    dailyMin: DAILY_MIN_TARGET,
+    dailyMax: DAILY_MAX_CAP,
+    minGapHours,
+    overnightCap,
+    supplyCount,
+    reportedSupply,
+    observedSupply,
+    todayCategoryCounts: stats.todayCategoryCounts,
+    lastCategory: stats.lastCategory,
+  };
 }
 
 function buildEffectivePolicyResponse(state, nowMs) {
   const kst = getKstInfo(nowMs);
   const todayStr = kst.dateTimeStr.slice(0, 10);
   const cadence = normalizeCadence(state.cadence);
-  const policy = getCadencePolicy(cadence);
+  const policy = computeDailyPolicy(state, nowMs);
   const stats = summarizePublishLog(state.publish_log, todayStr);
   return {
     tier: policy.tier,
     label: policy.label,
     daily_cap: policy.dailyCap,
+    daily_min: policy.dailyMin,
+    daily_max: policy.dailyMax,
+    supply_count: policy.supplyCount,
+    reported_supply: policy.reportedSupply,
+    observed_supply: policy.observedSupply,
     min_gap_hours: policy.minGapHours,
     min_score: policy.minScore,
     min_score_override: policy.minScoreOverride,
     overnight_cap: policy.overnightCap,
     today_published: stats.todayCount,
     today_overnight_published: stats.todayOvernightCount,
+    today_category_counts: policy.todayCategoryCounts,
+    last_category: policy.lastCategory,
     last_publish_ts: stats.lastPublishTs,
     median_views: cadence.median_views,
     sample_size: cadence.sample_size,
@@ -191,7 +298,14 @@ function effectiveScore(item) {
   return Number.isFinite(raw) ? raw : 50;
 }
 
-export function pickDraftIndexForSlot(list, slotEntry, nowMs = Date.now(), minScore = 0) {
+export function pickDraftIndexForSlot(
+  list,
+  slotEntry,
+  nowMs = Date.now(),
+  minScore = 0,
+  todayCategoryCounts = null,
+  lastCategory = "",
+) {
   if (!Array.isArray(list) || list.length === 0) return -1;
   const minReadyAt = nowMs - MIN_OPTOUT_MINUTES * 60 * 1000;
   const readyIndices = [];
@@ -205,21 +319,32 @@ export function pickDraftIndexForSlot(list, slotEntry, nowMs = Date.now(), minSc
   if (pool.length === 0) return -1;
   const rule = (slotEntry && SLOT_RULES[slotEntry.time]) || { mode: "highest_score" };
 
-  if (rule.mode === "tier_then_score" && Array.isArray(rule.order)) {
-    for (const wantedTier of rule.order) {
-      const matched = pool.filter((idx) => normalizeTier(list[idx]) === wantedTier);
-      if (matched.length > 0) {
-        matched.sort((a, b) => {
-          const scoreDiff = effectiveScore(list[b]) - effectiveScore(list[a]);
-          if (Math.abs(scoreDiff) > 0.01) return scoreDiff;
-          return Number(list[a]?.enqueued_at || 0) - Number(list[b]?.enqueued_at || 0);
-        });
-        return matched[0];
-      }
+  const catCountFor = (idx) => {
+    const cat = String(list[idx]?.category || "").trim();
+    if (todayCategoryCounts && cat && Object.prototype.hasOwnProperty.call(todayCategoryCounts, cat)) {
+      return Number(todayCategoryCounts[cat] || 0);
     }
-  }
+    return 0;
+  };
+  const sameAsLastFor = (idx) => {
+    const cat = String(list[idx]?.category || "").trim();
+    return Boolean(lastCategory && cat && cat === lastCategory) ? 1 : 0;
+  };
+  const tierRankFor = (idx) => {
+    if (rule.mode === "tier_then_score" && Array.isArray(rule.order)) {
+      const rank = rule.order.indexOf(normalizeTier(list[idx]));
+      return rank >= 0 ? rank : 99;
+    }
+    return 0;
+  };
 
   pool.sort((a, b) => {
+    const catDiff = catCountFor(a) - catCountFor(b);
+    if (catDiff !== 0) return catDiff;
+    const repeatDiff = sameAsLastFor(a) - sameAsLastFor(b);
+    if (repeatDiff !== 0) return repeatDiff;
+    const tierDiff = tierRankFor(a) - tierRankFor(b);
+    if (tierDiff !== 0) return tierDiff;
     const scoreDiff = effectiveScore(list[b]) - effectiveScore(list[a]);
     if (Math.abs(scoreDiff) > 0.01) return scoreDiff;
     return Number(list[a]?.enqueued_at || 0) - Number(list[b]?.enqueued_at || 0);
@@ -263,7 +388,7 @@ function getKstInfo(nowMs = Date.now()) {
 }
 
 export function findNextSlot(hhmm, startAfterMs = 0, nowMs = Date.now(), state = null) {
-  const policy = getCadencePolicy(state?.cadence);
+  const policy = computeDailyPolicy(state, nowMs);
   const todayStr = getKstInfo(nowMs).dateTimeStr.slice(0, 10);
   const stats = summarizePublishLog(state?.publish_log, todayStr);
   const eligibleSlots = policy.overnightCap > 0 ? ALL_SLOTS : ALL_SLOTS.filter((s) => s.queue === "general");
@@ -282,7 +407,10 @@ export function findNextSlot(hhmm, startAfterMs = 0, nowMs = Date.now(), state =
     return `내일 ${first.time} KST (${first.queue === "global" ? "글로벌" : "일반"} · 오늘 상한 도달)`;
   }
 
-  const minReadyTs = stats.lastPublishTs > 0 ? stats.lastPublishTs + policy.minGapHours * 60 * 60 * 1000 : 0;
+  const minReadyTs =
+    stats.lastPublishTs > 0
+      ? stats.lastPublishTs + policy.minGapHours * 60 * 60 * 1000 - MIN_GAP_GRACE_MS
+      : 0;
   for (const s of fallbackPool) {
     if (s.time > hhmm) {
       const slotTs = Date.parse(`${todayStr}T${s.time}:00+09:00`);
@@ -323,6 +451,7 @@ async function loadState(env) {
       start_after_ms: 0,
       last_dry_alert_ms: 0,
       cadence: defaultCadence(),
+      daily_supply: defaultDailySupply(),
       publish_log: [],
       general: [],
       global: [],
@@ -337,6 +466,7 @@ async function loadState(env) {
       start_after_ms: 0,
       last_dry_alert_ms: 0,
       cadence: defaultCadence(),
+      daily_supply: defaultDailySupply(),
       publish_log: [],
       general: [],
       global: [],
@@ -349,6 +479,7 @@ async function loadState(env) {
     start_after_ms: Number(raw.start_after_ms || 0),
     last_dry_alert_ms: Number(raw.last_dry_alert_ms || 0),
     cadence: normalizeCadence(raw.cadence),
+    daily_supply: normalizeDailySupply(raw.daily_supply),
     publish_log: Array.isArray(raw.publish_log) ? raw.publish_log : [],
     general: Array.isArray(raw.general) ? raw.general : [],
     global: Array.isArray(raw.global) ? raw.global : [],
@@ -364,6 +495,7 @@ async function saveState(env, state) {
     start_after_ms: Number(state.start_after_ms || 0),
     last_dry_alert_ms: Number(state.last_dry_alert_ms || 0),
     cadence: normalizeCadence(state.cadence),
+    daily_supply: normalizeDailySupply(state.daily_supply),
     publish_log: (Array.isArray(state.publish_log) ? state.publish_log : []).slice(-30),
     general: state.general.slice(-30),
     global: state.global.slice(-30),
@@ -470,20 +602,21 @@ function formatQueueMessage(state, hhmm, nowMs = Date.now()) {
   const kst = getKstInfo(nowMs);
   const todayStr = kst.dateTimeStr.slice(0, 10);
   const cadence = normalizeCadence(state.cadence);
-  const policy = getCadencePolicy(cadence);
+  const policy = computeDailyPolicy(state, nowMs);
   const stats = summarizePublishLog(state.publish_log, todayStr);
   const statusLine = state.paused
     ? "⏸ 상태: 일시정지 (자동 발행 멈춤)"
-    : `▶️ 상태: 조회수 연동 자동 발행 활성 (${policy.label})`;
+    : `▶️ 상태: 당일 공급 기반 4~8건 균등 발행 (${policy.label})`;
   const tierLabel = { major: "대형", mid: "중형", buzz: "화제" };
   const genLines = state.general.length
     ? state.general
         .map((x, i) => {
           const t = normalizeTier(x);
           const sc = Number.isFinite(Number(x.priority_score)) ? Math.round(Number(x.priority_score)) : 50;
+          const catTag = x.category ? `${x.category}|` : "";
           const noteTag = x.user_note ? " 💬코멘트" : "";
           const gateTag = sc < policy.minScore ? " (컷오프 미달)" : "";
-          return `  ${i + 1}. [${tierLabel[t]}|${sc}점] ${x.title || x.draft_id}${noteTag}${gateTag}`;
+          return `  ${i + 1}. [${catTag}${tierLabel[t]}|${sc}점] ${x.title || x.draft_id}${noteTag}${gateTag}`;
         })
         .join("\n")
     : "  (비어 있음)";
@@ -491,9 +624,10 @@ function formatQueueMessage(state, hhmm, nowMs = Date.now()) {
     ? state.global
         .map((x, i) => {
           const sc = Number.isFinite(Number(x.priority_score)) ? Math.round(Number(x.priority_score)) : 50;
+          const catTag = x.category ? `${x.category}|` : "";
           const noteTag = x.user_note ? " 💬코멘트" : "";
           const gateTag = sc < policy.minScore ? " (컷오프 미달)" : "";
-          return `  ${i + 1}. [글로벌|${sc}점] ${x.title || x.draft_id}${noteTag}${gateTag}`;
+          return `  ${i + 1}. [${catTag}글로벌|${sc}점] ${x.title || x.draft_id}${noteTag}${gateTag}`;
         })
         .join("\n")
     : "  (비어 있음)";
@@ -502,17 +636,19 @@ function formatQueueMessage(state, hhmm, nowMs = Date.now()) {
     ? `\n\n🔎 Antigravity 생성 대기 중인 수동 주제 (${manualList.length}건)\n` +
       manualList.map((x, i) => `  ${i + 1}. ${x.topic}`).join("\n")
     : "";
+  const catSummary = CATEGORIES.map((c) => `${c} ${policy.todayCategoryCounts[c] || 0}`).join(" · ");
   const overnightLabel = policy.overnightCap > 0 ? `ON (최대 ${policy.overnightCap}건)` : "OFF (주간 폴백)";
   const overrideSuffix = policy.minScoreOverride !== null ? " [수동]" : " [자동]";
   return (
     `📋 이슈밸 예약 큐 현황\n` +
     `${statusLine}\n` +
     `📈 최근 중앙값 조회수: ${cadence.median_views}뷰 (표본 ${cadence.sample_size}건)\n` +
-    `🚦 오늘 발행: ${stats.todayCount}/${policy.dailyCap}건 · 최소간격 ${policy.minGapHours}h · 컷오프 ${policy.minScore}점${overrideSuffix}\n` +
+    `🚦 오늘 발행: ${stats.todayCount}/${policy.dailyCap}건 (공급 ${policy.supplyCount}건 · 간격 ${policy.minGapHours}h · 컷오프 ${policy.minScore}점${overrideSuffix})\n` +
+    `🗂 오늘 카테고리: ${catSummary}\n` +
     `🌙 새벽 글로벌: ${overnightLabel}\n` +
     `⏰ 다음 슬롯: ${findNextSlot(hhmm, state.start_after_ms, nowMs, state)}\n\n` +
-    `📌 일과 일반 큐 (${state.general.length}/3)\n${genLines}\n\n` +
-    `🌍 글로벌 큐 (${state.global.length}/1)\n${globLines}` +
+    `📌 일과 일반 큐 (${state.general.length}/6)\n${genLines}\n\n` +
+    `🌍 글로벌 큐 (${state.global.length}/2)\n${globLines}` +
     `${manualSection}\n\n` +
     `명령어: /큐 · /일시정지 · /재개 · /컷오프 <점수|자동> · /주제 <키워드>`
   );
@@ -686,11 +822,12 @@ async function handleTextCommand(env, msg, allowedId, nowMs) {
         "• /재개 : 정시 자동 발행 재개\n" +
         "• /주제 <키워드> : 특정 이슈 초안 즉시 생성\n" +
         "• 미리보기 메시지에 답장 : 본인 한 줄 코멘트를 캡션 첫 줄에 추가 ('삭제'로 제거)\n\n" +
-        "조회수 연동 동적 주기 (팔로워 미반영 · 기준 미달 시 SKIP)\n" +
-        "• Cold (<100뷰): 일 0~2건 · 간격 5h · 컷오프 56 · 새벽 OFF\n" +
-        "• Warm (100~499): 일 0~4건 · 간격 3.5h · 컷오프 54 · 새벽 OFF\n" +
-        "• Traction (500~1999): 일 0~6건 · 간격 2.5h · 컷오프 52 · 새벽 1건\n" +
-        "• Scale (2000+): 일 0~8건 · 간격 2h · 컷오프 50 · 새벽 2건",
+        "당일 공급 기반 일 4~8건 · 4개 분야 균등 분배 (최소 4건 ~ 최대 8건)\n" +
+        "• 공급 ≤4건: 목표 4건 · 간격 3h · 새벽 1건\n" +
+        "• 공급 5건: 목표 5건 · 간격 2.5h · 새벽 1건\n" +
+        "• 공급 6건: 목표 6건 · 간격 2h · 새벽 2건\n" +
+        "• 공급 ≥7건: 목표 7~8건 · 간격 1.5h · 새벽 2건\n" +
+        "• 조회수 연동 컷오프: Cold 56 · Warm 54 · Traction 52 · Scale 50",
     });
   }
 }
@@ -717,7 +854,7 @@ export async function runScheduledTick(env, nowMs = Date.now()) {
     return { triggered: false, reason: `before start_after (${getKstInfo(state.start_after_ms).dateTimeStr} KST)` };
   }
 
-  const policy = getCadencePolicy(state.cadence);
+  const policy = computeDailyPolicy(state, nowMs);
   const { todayCount, todayOvernightCount, lastPublishTs } = summarizePublishLog(state.publish_log, todayStr);
 
   let publishResult = { triggered: false, reason: `non-publish slot ${kst.slotHHMM}` };
@@ -727,19 +864,44 @@ export async function runScheduledTick(env, nowMs = Date.now()) {
     const queueKey = slotEntry.queue;
     if (todayCount >= policy.dailyCap) {
       publishResult = { triggered: false, reason: "daily_cap_reached", daily_cap: policy.dailyCap, today_count: todayCount };
-    } else if (lastPublishTs > 0 && nowMs - lastPublishTs < policy.minGapHours * 60 * 60 * 1000) {
+    } else if (lastPublishTs > 0 && nowMs - lastPublishTs < policy.minGapHours * 60 * 60 * 1000 - MIN_GAP_GRACE_MS) {
       publishResult = { triggered: false, reason: "min_gap_cooldown", min_gap_hours: policy.minGapHours };
     } else if (queueKey === "global" && todayOvernightCount >= policy.overnightCap) {
       publishResult = { triggered: false, reason: "overnight_disabled_for_tier", tier: policy.tier, overnight_cap: policy.overnightCap };
     } else {
       let activeQueue = queueKey;
-      let pickIdx = pickDraftIndexForSlot(state[queueKey], slotEntry, nowMs, policy.minScore);
-      // Daytime global fallback when overnight publishing is turned off
-      if (pickIdx < 0 && queueKey === "general" && policy.overnightCap === 0 && state.global.length > 0) {
-        const globIdx = pickDraftIndexForSlot(state.global, slotEntry, nowMs, policy.minScore);
+      let pickIdx = pickDraftIndexForSlot(
+        state[queueKey],
+        slotEntry,
+        nowMs,
+        policy.minScore,
+        policy.todayCategoryCounts,
+        policy.lastCategory,
+      );
+      // Daytime global fallback: fill missing IT·생활·국제 category or empty general queue
+      if (queueKey === "general" && state.global.length > 0) {
+        const globIdx = pickDraftIndexForSlot(
+          state.global,
+          slotEntry,
+          nowMs,
+          policy.minScore,
+          policy.todayCategoryCounts,
+          policy.lastCategory,
+        );
         if (globIdx >= 0) {
-          activeQueue = "global";
-          pickIdx = globIdx;
+          if (pickIdx < 0) {
+            activeQueue = "global";
+            pickIdx = globIdx;
+          } else {
+            const genCat = String(state.general[pickIdx]?.category || "").trim();
+            const globCat = String(state.global[globIdx]?.category || "").trim();
+            const genCatCnt = genCat ? Number(policy.todayCategoryCounts[genCat] || 0) : 0;
+            const globCatCnt = globCat ? Number(policy.todayCategoryCounts[globCat] || 0) : 0;
+            if (globCatCnt === 0 && genCatCnt >= 1) {
+              activeQueue = "global";
+              pickIdx = globIdx;
+            }
+          }
         }
       }
 
@@ -780,6 +942,7 @@ export async function runScheduledTick(env, nowMs = Date.now()) {
               ts: nowMs,
               kst_date: todayStr,
               queue: activeQueue,
+              category: String(chosen.category || ""),
               draft_id: chosen.draft_id,
             });
             await saveState(env, state);
@@ -847,6 +1010,7 @@ export default {
       url.pathname === "/queue/ack-manual" ||
       url.pathname === "/queue/config" ||
       url.pathname === "/queue/metrics" ||
+      url.pathname === "/queue/supply" ||
       url.pathname === "/queue/manage"
     ) {
       const adminSecret = request.headers.get("X-Admin-Secret") || "";
@@ -870,6 +1034,7 @@ export default {
             start_after_ms: state.start_after_ms,
             start_after_kst: state.start_after_ms ? getKstInfo(state.start_after_ms).dateTimeStr : "",
             cadence: state.cadence,
+            daily_supply: state.daily_supply,
             effective_policy: buildEffectivePolicyResponse(state, nowMs),
             general_count: state.general.length,
             global_count: state.global.length,
@@ -879,6 +1044,56 @@ export default {
             manual_requests: state.manual_requests,
             now_kst: kst.dateTimeStr,
             next_slot_kst: findNextSlot(kst.hhmm, state.start_after_ms, nowMs, state),
+          }),
+          { headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      if (request.method === "POST" && url.pathname === "/queue/supply") {
+        let body;
+        try {
+          body = await request.json();
+        } catch {
+          return new Response("Bad Request", { status: 400 });
+        }
+        const state = await loadState(env);
+        const kst = getKstInfo(nowMs);
+        const kstDate = String(body?.kst_date || kst.dateTimeStr.slice(0, 10)).slice(0, 10);
+        const updatedKst = String(body?.updated_kst || kst.dateTimeStr);
+        const queueType = String(body?.queue_type || "general").toLowerCase();
+        const rawCount = Number(body?.publishable_count);
+        const count = Number.isFinite(rawCount) ? Math.max(0, Math.min(20, Math.floor(rawCount))) : 0;
+
+        let supply = normalizeDailySupply(state.daily_supply);
+        if (supply.kst_date !== kstDate) {
+          supply = defaultDailySupply();
+          supply.kst_date = kstDate;
+        }
+        if (queueType === "all" || queueType === "total") {
+          supply.total_publishable = count;
+        } else if (queueType === "global") {
+          supply.global_publishable = count;
+          supply.total_publishable = Math.min(20, supply.general_publishable + supply.global_publishable);
+        } else {
+          supply.general_publishable = count;
+          supply.total_publishable = Math.min(20, supply.general_publishable + supply.global_publishable);
+        }
+        if (body?.per_category && typeof body.per_category === "object") {
+          for (const cat of CATEGORIES) {
+            if (Object.prototype.hasOwnProperty.call(body.per_category, cat)) {
+              const v = Number(body.per_category[cat]);
+              if (Number.isFinite(v)) supply.per_category[cat] = Math.max(0, Math.floor(v));
+            }
+          }
+        }
+        supply.updated_kst = updatedKst;
+        state.daily_supply = supply;
+        await saveState(env, state);
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            daily_supply: state.daily_supply,
+            effective_policy: buildEffectivePolicyResponse(state, nowMs),
           }),
           { headers: { "Content-Type": "application/json" } },
         );
@@ -905,6 +1120,7 @@ export default {
           JSON.stringify({
             ok: true,
             cadence: state.cadence,
+            daily_supply: state.daily_supply,
             effective_policy: buildEffectivePolicyResponse(state, nowMs),
           }),
           { headers: { "Content-Type": "application/json" } },
@@ -1208,6 +1424,7 @@ export default {
       const kst = getKstInfo(nowMs);
       const todayStr = kst.dateTimeStr.slice(0, 10);
       const itemQueue = state.global.some((x) => x.draft_id === draftId) ? "global" : "general";
+      const itemCategory = String(queuedItem?.category || "");
       removeDraftFromState(state, draftId);
       if (!state.dispatched.includes(draftId)) {
         state.dispatched.push(draftId);
@@ -1226,6 +1443,7 @@ export default {
           ts: nowMs,
           kst_date: todayStr,
           queue: itemQueue,
+          category: itemCategory,
           draft_id: draftId,
         });
         await saveState(env, state);
