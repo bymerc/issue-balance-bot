@@ -1,0 +1,78 @@
+name: Render & Publish YouTube Shorts v3 (0-Won)
+
+on:
+  workflow_dispatch:
+    inputs:
+      draft_path:
+        description: '초안 JSON 경로 (예: drafts/archive/vsnews_20261230_2002_44bc8e.json)'
+        required: true
+        type: string
+      upload_youtube:
+        description: 'YouTube Data API 자동 업로드 여부 (초기 비공개 업로드)'
+        required: false
+        default: false
+        type: boolean
+      privacy:
+        description: '유튜브 공개 상태 (미검증 앱은 private 권장)'
+        required: false
+        default: 'private'
+        type: choice
+        options:
+          - private
+          - unlisted
+          - public
+  repository_dispatch:
+    types: [render_shorts]
+
+permissions:
+  contents: read
+
+jobs:
+  render-shorts-v3:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install FFmpeg, Korean Fonts & Python Deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-noto-cjk
+          pip install pillow numpy edge-tts
+
+      - name: Generate v3 Script & Render 1080x1920 30fps MP4 (3-Voice Edge TTS)
+        env:
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+        run: |
+          DRAFT="${{ inputs.draft_path || github.event.client_payload.draft_path }}"
+          mkdir -p shorts/output
+          python shorts/shorts_script.py "$DRAFT" -o shorts/output/shorts_v3_script.json
+          python shorts/render_shorts.py shorts/output/shorts_v3_script.json \
+            -o shorts/output/shorts_v3_final.mp4 \
+            --tts edge \
+            --tempo 1.24
+
+      - name: Upload MP4 Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vsnews-shorts-v3-mp4
+          path: |
+            shorts/output/shorts_v3_final.mp4
+            shorts/output/shorts_v3_script.json
+          retention-days: 7
+
+      - name: Optional YouTube Data API v3 Upload
+        if: ${{ inputs.upload_youtube == true || github.event.client_payload.upload_youtube == true }}
+        env:
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+        run: |
+          python shorts/upload_youtube.py \
+            shorts/output/shorts_v3_final.mp4 \
+            shorts/output/shorts_v3_script.json \
+            --privacy "${{ inputs.privacy || 'private' }}"

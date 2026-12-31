@@ -8,3 +8,5 @@ __pycache__/
 venv/
 cloudflare_worker/node_modules/
 cloudflare_worker/.wrangler/
+shorts/output/
+shorts/assets/
