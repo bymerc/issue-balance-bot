@@ -20,9 +20,15 @@ ROOT = Path(__file__).resolve().parent.parent
 GRAPH_BASE = "https://graph.threads.net/v1.0"
 DEFAULT_WEIGHTS_PATH = ROOT / "data" / "performance_weights.json"
 DEFAULT_HISTORY_PATH = ROOT / "data" / "posted_history.json"
+DEFAULT_NOTIFIED_REPLIES_PATH = ROOT / "data" / "notified_replies.json"
 DEFAULT_WORKER_URL = "https://issue-balance-telegram-webhook.bymerc-issue-balance.workers.dev"
 SPINOFF_TAG_EXCLUDES = {"이슈밸번외", "선택c", "선택C"}
 SPINOFF_PREFIX_RE = re.compile(r"^\[(?:이슈밸\s*)?번외")
+CATEGORIES = ("정치", "경제·부동산", "사회·교육·노동", "IT·생활·국제")
+DEFAULT_GROWTH_PRIORITY = ["IT·생활·국제", "경제·부동산", "사회·교육·노동", "정치"]
+PRIORITY_WINDOW_DAYS = 7
+MATURE_MIN_POSTS = 20
+MATURE_MIN_MEDIAN_VIEWS = 100.0
 
 
 def _load_dotenv() -> dict[str, str]:
@@ -41,10 +47,15 @@ def _empty_weights() -> dict[str, Any]:
     return {
         "updated_kst": "",
         "sample_size": 0,
+        "total_sample_size": 0,
         "median_views": 0.0,
         "views_sample_size": 0,
         "baseline_engagement": 0.0,
+        "priority_window_days": PRIORITY_WINDOW_DAYS,
+        "priority_categories": list(DEFAULT_GROWTH_PRIORITY),
+        "top_priority_categories": list(DEFAULT_GROWTH_PRIORITY[:2]),
         "category_weights": {},
+        "category_stats": {},
         "tier_weights": {},
         "topic_tag_weights": {},
         "slot_hour_weights": {},
@@ -67,27 +78,116 @@ def compute_median_views(eligible: list[dict[str, Any]], window: int = 7) -> tup
     return round(med, 1), n
 
 
+def _fetch_external_replies(pid: str, own_username: str, token: str) -> tuple[bool, list[dict[str, Any]]]:
+    """Fetch replies for a post via Threads Graph API and filter out our own replies (polls etc.)."""
+    try:
+        resp = requests.get(
+            f"{GRAPH_BASE}/{pid}/replies",
+            params={"fields": "id,username,text,timestamp,hide_status", "access_token": token},
+            timeout=15,
+        )
+        if not resp.ok:
+            return False, []
+        rows = resp.json().get("data") or []
+        own_low = (own_username or "").strip().lower()
+        external = [
+            r for r in rows
+            if str(r.get("username") or "").strip().lower() != own_low
+        ]
+        return True, external
+    except Exception:
+        return False, []
+
+
+def compute_priority_categories(
+    eligible: list[dict[str, Any]],
+    window_days: int = PRIORITY_WINDOW_DAYS,
+) -> tuple[list[str], dict[str, float], dict[str, dict[str, Any]], int, float]:
+    """Rank categories using views + reactions (excluding self-replies) over a rolling window."""
+    chosen_window = window_days
+    window_posts = [e for e in eligible if float(e.get("age_hours", 999999.0)) <= window_days * 24.0]
+    if len(window_posts) < 6:
+        w14 = [e for e in eligible if float(e.get("age_hours", 999999.0)) <= 14 * 24.0]
+        if len(w14) > len(window_posts):
+            window_posts = w14
+            chosen_window = 14
+    if len(window_posts) < 6 and len(eligible) > len(window_posts):
+        window_posts = list(eligible)
+        chosen_window = 30
+
+    n_win = len(window_posts)
+    window_baseline = round(sum(e["engagement"] for e in window_posts) / n_win, 2) if n_win else 0.0
+    cat_buckets: dict[str, list[float]] = {}
+    cat_views: dict[str, list[float]] = {}
+    for e in window_posts:
+        cat = str(e.get("category") or "").strip()
+        if cat in CATEGORIES:
+            cat_buckets.setdefault(cat, []).append(float(e["engagement"]))
+            cat_views.setdefault(cat, []).append(float(e["views"]))
+
+    cat_w, cat_raw_stats = _compute_shrunk_weights(cat_buckets, window_baseline, n_win)
+    category_stats: dict[str, dict[str, Any]] = {}
+    for cat in CATEGORIES:
+        v_list = cat_views.get(cat) or []
+        s_info = cat_raw_stats.get(cat) or {}
+        category_stats[cat] = {
+            "count": int(s_info.get("count", 0)),
+            "avg_views": round(sum(v_list) / len(v_list), 1) if v_list else 0.0,
+            "avg_engagement": float(s_info.get("avg_engagement", 0.0)),
+            "weight": float(cat_w.get(cat, 0.0)),
+        }
+
+    cats_with_samples = sum(1 for c in CATEGORIES if category_stats[c]["count"] > 0)
+    if n_win >= 4 and cats_with_samples >= 2:
+        priority_cats = sorted(
+            CATEGORIES,
+            key=lambda c: (
+                -category_stats[c]["weight"],
+                -category_stats[c]["avg_engagement"],
+                -category_stats[c]["avg_views"],
+                DEFAULT_GROWTH_PRIORITY.index(c),
+            ),
+        )
+    else:
+        priority_cats = list(DEFAULT_GROWTH_PRIORITY)
+
+    return priority_cats, cat_w, category_stats, chosen_window, window_baseline
+
+
 def sync_cadence_to_worker(
     median_views: float,
     sample_size: int,
     updated_kst: str,
+    total_sample_size: int | None = None,
+    priority_categories: list[str] | None = None,
+    category_weights: dict[str, float] | None = None,
+    period_days: int = PRIORITY_WINDOW_DAYS,
+    force_refresh: bool = False,
 ) -> dict[str, Any] | None:
-    """Push latest median_views metric to Cloudflare Worker /queue/metrics (best-effort)."""
+    """Push latest median_views & priority category ranking to Cloudflare Worker /queue/metrics."""
     env = _load_dotenv()
     secret = (os.getenv("TELEGRAM_WEBHOOK_SECRET") or env.get("TELEGRAM_WEBHOOK_SECRET") or "").strip()
     if not secret:
         print("[Insights] TELEGRAM_WEBHOOK_SECRET missing; skipping Worker cadence sync.")
         return None
     base_url = (os.getenv("WEBHOOK_BASE_URL") or env.get("WEBHOOK_BASE_URL") or DEFAULT_WORKER_URL).rstrip("/")
+    payload: dict[str, Any] = {
+        "median_views": float(median_views),
+        "sample_size": int(sample_size),
+        "total_sample_size": int(sample_size if total_sample_size is None else total_sample_size),
+        "updated_kst": updated_kst,
+        "period_days": int(period_days),
+        "force_refresh": bool(force_refresh),
+    }
+    if priority_categories:
+        payload["priority_categories"] = list(priority_categories)
+    if category_weights is not None:
+        payload["category_weights"] = dict(category_weights)
     try:
         resp = requests.post(
             f"{base_url}/queue/metrics",
             headers={"X-Admin-Secret": secret, "Content-Type": "application/json"},
-            json={
-                "median_views": float(median_views),
-                "sample_size": int(sample_size),
-                "updated_kst": updated_kst,
-            },
+            json=payload,
             timeout=15,
         )
         resp.raise_for_status()
@@ -95,6 +195,113 @@ def sync_cadence_to_worker(
     except Exception as exc:
         print(f"[Insights] Worker cadence sync skipped ({type(exc).__name__}: {exc})")
         return None
+
+
+def check_and_notify_new_replies(
+    limit: int = 15,
+    access_token: str | None = None,
+    state_path: Path = DEFAULT_NOTIFIED_REPLIES_PATH,
+) -> dict[str, Any]:
+    """Poll recent posts for new external replies and alert via Telegram for fast human engagement."""
+    env = _load_dotenv()
+    token = (access_token or os.getenv("THREADS_ACCESS_TOKEN") or env.get("THREADS_ACCESS_TOKEN") or "").strip()
+    if not token:
+        return {"ok": False, "error": "THREADS_ACCESS_TOKEN missing", "checked_posts": 0, "new_external_replies": 0, "notified": []}
+
+    me_resp = requests.get(
+        f"{GRAPH_BASE}/me",
+        params={"fields": "id,username", "access_token": token},
+        timeout=20,
+    )
+    if not me_resp.ok:
+        return {"ok": False, "error": f"GET /me HTTP {me_resp.status_code}", "checked_posts": 0, "new_external_replies": 0, "notified": []}
+    me_data = me_resp.json()
+    uid = str(me_data["id"])
+    own_username = str(me_data.get("username") or "issue.balance").strip()
+
+    posts_resp = requests.get(
+        f"{GRAPH_BASE}/{uid}/threads",
+        params={"fields": "id,text,permalink,media_type", "limit": max(1, min(30, int(limit))), "access_token": token},
+        timeout=20,
+    )
+    if not posts_resp.ok:
+        return {"ok": False, "error": f"GET /threads HTTP {posts_resp.status_code}", "checked_posts": 0, "new_external_replies": 0, "notified": []}
+    posts = posts_resp.json().get("data") or []
+
+    notified_ids: list[str] = []
+    if state_path.exists():
+        try:
+            raw = json.loads(state_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict) and isinstance(raw.get("notified_ids"), list):
+                notified_ids = [str(x) for x in raw["notified_ids"] if x]
+        except Exception:
+            notified_ids = []
+    seen = set(notified_ids)
+
+    checked_posts = 0
+    new_items: list[dict[str, str]] = []
+    send_fn = None
+    try:
+        from telegram_bot import send_text as _send_text
+        send_fn = _send_text
+    except Exception:
+        send_fn = None
+
+    for p in posts:
+        if p.get("media_type") == "TEXT_POST":
+            continue
+        pid = str(p.get("id") or "")
+        if not pid:
+            continue
+        checked_posts += 1
+        ok_rep, ext_replies = _fetch_external_replies(pid, own_username, token)
+        if not ok_rep:
+            continue
+        title_line = ((p.get("text") or "").splitlines()[0].strip()[:60]) if p.get("text") else pid
+        permalink = str(p.get("permalink") or f"https://www.threads.com/@{own_username}")
+        for rep in ext_replies:
+            rid = str(rep.get("id") or "")
+            if not rid or rid in seen:
+                continue
+            ruser = str(rep.get("username") or "unknown").strip()
+            rtext = str(rep.get("text") or "").strip()[:200]
+            msg = (
+                f"💬 스레드 새 댓글 도착!\n"
+                f"• 글: {title_line}\n"
+                f"• 작성자: @{ruser}\n"
+                f"• 내용: {rtext}\n"
+                f"• 바로 답글 달기: {permalink}\n"
+                f"(초기 15~30분 내 대댓글이 노출 확대에 가장 효과적입니다)"
+            )
+            if send_fn is not None:
+                try:
+                    send_fn(msg)
+                except Exception:
+                    pass
+            seen.add(rid)
+            notified_ids.append(rid)
+            new_items.append({"reply_id": rid, "post_id": pid, "username": ruser, "text": rtext})
+
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = state_path.with_suffix(".json.tmp")
+    tmp_path.write_text(
+        json.dumps(
+            {
+                "updated_kst": datetime.now(KST).strftime("%Y-%m-%d %H:%M"),
+                "notified_ids": notified_ids[-500:],
+            },
+            ensure_ascii=False,
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    tmp_path.replace(state_path)
+    return {
+        "ok": True,
+        "checked_posts": checked_posts,
+        "new_external_replies": len(new_items),
+        "notified": new_items,
+    }
 
 
 def load_performance_weights(path: Path = DEFAULT_WEIGHTS_PATH) -> dict[str, Any]:
@@ -164,6 +371,7 @@ def update_performance_weights(
     access_token: str | None = None,
     out_path: Path = DEFAULT_WEIGHTS_PATH,
     history_path: Path = DEFAULT_HISTORY_PATH,
+    force_refresh: bool = False,
 ) -> dict[str, Any]:
     """Pull live Threads Insights and update `data/performance_weights.json` atomically."""
     env = _load_dotenv()
@@ -178,7 +386,9 @@ def update_performance_weights(
     )
     if not me_resp.ok:
         raise RuntimeError(f"Threads GET /me failed ({me_resp.status_code})")
-    uid = str(me_resp.json()["id"])
+    me_json = me_resp.json()
+    uid = str(me_json["id"])
+    own_username = str(me_json.get("username") or "issue.balance").strip()
 
     posts_resp = requests.get(
         f"{GRAPH_BASE}/{uid}/threads",
@@ -250,10 +460,19 @@ def update_performance_weights(
 
         views = metrics.get("views", 0.0)
         likes = metrics.get("likes", 0.0)
-        replies = metrics.get("replies", 0.0)
+        raw_replies = metrics.get("replies", 0.0)
         reposts = metrics.get("reposts", 0.0)
         quotes = metrics.get("quotes", 0.0)
-        eng = round(views * 0.1 + likes * 3.0 + replies * 12.0 + reposts * 15.0 + quotes * 20.0, 2)
+        # Exclude our own poll self-reply from engagement so replies aren't inflated by +12.0
+        if raw_replies > 0:
+            ok_rep, ext_replies = _fetch_external_replies(pid, own_username, token)
+            if ok_rep:
+                real_replies = float(len(ext_replies))
+            else:
+                real_replies = max(0.0, raw_replies - (1.0 if hist_row.get("poll_reply_id") else 0.0))
+        else:
+            real_replies = 0.0
+        eng = round(views * 0.1 + likes * 3.0 + real_replies * 12.0 + reposts * 15.0 + quotes * 20.0, 2)
 
         category = str(hist_row.get("category") or "").strip()
         tier = str(hist_row.get("tier") or "").strip().lower()
@@ -267,7 +486,8 @@ def update_performance_weights(
             "age_hours": round(age_hours, 1),
             "views": views,
             "likes": likes,
-            "replies": replies,
+            "replies": real_replies,
+            "raw_replies": raw_replies,
             "reposts": reposts,
             "quotes": quotes,
             "engagement": eng,
@@ -281,14 +501,15 @@ def update_performance_weights(
     median_views, views_sample_size = compute_median_views(eligible, window=7)
     baseline = round(sum(e["engagement"] for e in eligible) / sample_size, 2) if sample_size else 0.0
 
-    cat_buckets: dict[str, list[float]] = {}
+    priority_cats, cat_w, category_stats, priority_window_days, _win_base = compute_priority_categories(
+        eligible,
+        window_days=PRIORITY_WINDOW_DAYS,
+    )
     tier_buckets: dict[str, list[float]] = {}
     tag_buckets: dict[str, list[float]] = {}
     hour_buckets: dict[str, list[float]] = {}
 
     for e in eligible:
-        if e["category"]:
-            cat_buckets.setdefault(e["category"], []).append(e["engagement"])
         if e["tier"]:
             tier_buckets.setdefault(e["tier"], []).append(e["engagement"])
         if e["topic_tag"]:
@@ -296,7 +517,6 @@ def update_performance_weights(
         if e["slot_hour"]:
             hour_buckets.setdefault(e["slot_hour"], []).append(e["engagement"])
 
-    cat_w, _ = _compute_shrunk_weights(cat_buckets, baseline, sample_size)
     tier_w, _ = _compute_shrunk_weights(tier_buckets, baseline, sample_size)
     tag_w, tag_stats = _compute_shrunk_weights(tag_buckets, baseline, sample_size)
     hour_w, _ = _compute_shrunk_weights(hour_buckets, baseline, sample_size)
@@ -305,10 +525,15 @@ def update_performance_weights(
     result: dict[str, Any] = {
         "updated_kst": updated_kst,
         "sample_size": sample_size,
+        "total_sample_size": sample_size,
         "median_views": median_views,
         "views_sample_size": views_sample_size,
         "baseline_engagement": baseline,
+        "priority_window_days": priority_window_days,
+        "priority_categories": priority_cats,
+        "top_priority_categories": priority_cats[:2],
         "category_weights": cat_w,
+        "category_stats": category_stats,
         "tier_weights": tier_w,
         "topic_tag_weights": tag_w,
         "slot_hour_weights": hour_w,
@@ -320,7 +545,16 @@ def update_performance_weights(
     tmp_path.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp_path.replace(out_path)
 
-    worker_sync = sync_cadence_to_worker(median_views, views_sample_size, updated_kst)
+    worker_sync = sync_cadence_to_worker(
+        median_views,
+        views_sample_size,
+        updated_kst,
+        total_sample_size=sample_size,
+        priority_categories=priority_cats,
+        category_weights=cat_w,
+        period_days=PRIORITY_WINDOW_DAYS,
+        force_refresh=force_refresh,
+    )
     if worker_sync is not None:
         result["worker_cadence"] = worker_sync
     return result

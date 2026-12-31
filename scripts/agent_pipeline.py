@@ -34,7 +34,7 @@ from collect_news import (  # noqa: E402
     load_posted_history,
     load_recent_archive_drafts,
 )
-from insights_learner import update_performance_weights  # noqa: E402
+from insights_learner import check_and_notify_new_replies, update_performance_weights  # noqa: E402
 from issue_selector import (  # noqa: E402
     detect_internal_duplications,
     find_similar_record,
@@ -149,6 +149,9 @@ def fetch_queue_status() -> dict[str, Any]:
     data["queued_category_counts"] = queued_category_counts
     data["combined_category_counts"] = combined_category_counts
     data["missing_categories"] = missing_categories
+    data["distribution_phase"] = str(eff_policy.get("distribution_phase") or "growth")
+    data["priority_categories"] = list(eff_policy.get("priority_categories") or list(CATEGORIES))
+    data["top_priority_categories"] = list(eff_policy.get("top_priority_categories") or data["priority_categories"][:2])
     data["need_general"] = max(0, TARGET_GENERAL - eff_gen)
     data["need_global"] = max(0, TARGET_GLOBAL - eff_glob)
     # Refill to keep 4–8/day capacity stocked across all 4 categories
@@ -690,8 +693,13 @@ def cmd_delete_post(args: argparse.Namespace) -> None:
     print(json.dumps(res, ensure_ascii=False, indent=2))
 
 
-def cmd_learn_weights(_args: argparse.Namespace) -> None:
-    res = update_performance_weights()
+def cmd_learn_weights(args: argparse.Namespace) -> None:
+    res = update_performance_weights(force_refresh=bool(getattr(args, "force_refresh", False)))
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+
+
+def cmd_check_replies(args: argparse.Namespace) -> None:
+    res = check_and_notify_new_replies(limit=int(getattr(args, "limit", 15)))
     print(json.dumps(res, ensure_ascii=False, indent=2))
 
 
@@ -735,7 +743,11 @@ def main() -> None:
     p_del = sub.add_parser("delete-post")
     p_del.add_argument("--id", required=True)
 
-    sub.add_parser("learn-weights")
+    p_lw = sub.add_parser("learn-weights")
+    p_lw.add_argument("--force-refresh", action="store_true")
+
+    p_cr = sub.add_parser("check-replies")
+    p_cr.add_argument("--limit", type=int, default=15)
 
     args = parser.parse_args()
     if args.cmd == "status":
@@ -758,6 +770,8 @@ def main() -> None:
         cmd_delete_post(args)
     elif args.cmd == "learn-weights":
         cmd_learn_weights(args)
+    elif args.cmd == "check-replies":
+        cmd_check_replies(args)
 
 
 if __name__ == "__main__":

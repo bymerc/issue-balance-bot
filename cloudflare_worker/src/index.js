@@ -10,6 +10,10 @@ const ALL_SLOTS = [
 ].sort((a, b) => a.time.localeCompare(b.time));
 
 const CATEGORIES = ["정치", "경제·부동산", "사회·교육·노동", "IT·생활·국제"];
+const DEFAULT_GROWTH_PRIORITY = ["IT·생활·국제", "경제·부동산", "사회·교육·노동", "정치"];
+const MATURE_MIN_POSTS = 20;
+const MATURE_MIN_MEDIAN_VIEWS = 100;
+const PRIORITY_REFRESH_DAYS = 7;
 const DAILY_MIN_TARGET = 4;
 const DAILY_MAX_CAP = 8;
 const MIN_GAP_GRACE_MS = 5 * 60 * 1000; // 5m cron jitter grace so 07:30:34 doesn't miss 11:00:00
@@ -26,6 +30,136 @@ const CADENCE_TIERS = {
   traction: { tier: "traction", label: "안착(Traction)", dailyCap: 6, minGapHours: 2.5, minScore: 52, overnightCap: 1 },
   scale: { tier: "scale", label: "확장(Scale)", dailyCap: 8, minGapHours: 2, minScore: 50, overnightCap: 2 },
 };
+
+function defaultDistribution() {
+  return {
+    phase: "growth",
+    pending_phase: null,
+    pending_hits: 0,
+    priority_categories: [...DEFAULT_GROWTH_PRIORITY],
+    category_weights: {},
+    period_days: PRIORITY_REFRESH_DAYS,
+    locked_until_ms: 0,
+    last_refresh_kst: "",
+    total_sample_size: 0,
+    median_views: 0,
+  };
+}
+
+function normalizePriorityCategories(rawList) {
+  const out = [];
+  if (Array.isArray(rawList)) {
+    for (const item of rawList) {
+      const cat = String(item || "").trim();
+      if (CATEGORIES.includes(cat) && !out.includes(cat)) out.push(cat);
+    }
+  }
+  for (const fallback of DEFAULT_GROWTH_PRIORITY) {
+    if (!out.includes(fallback)) out.push(fallback);
+  }
+  return out;
+}
+
+function normalizeDistribution(raw) {
+  const base = defaultDistribution();
+  if (!raw || typeof raw !== "object") return base;
+  const phase = raw.phase === "balanced_boost" ? "balanced_boost" : "growth";
+  const pendingPhase = raw.pending_phase === "balanced_boost" ? "balanced_boost" : null;
+  const pendingHits = Number.isFinite(Number(raw.pending_hits)) ? Math.max(0, Math.floor(Number(raw.pending_hits))) : 0;
+  const periodDays = Number.isFinite(Number(raw.period_days))
+    ? Math.max(1, Math.min(30, Math.floor(Number(raw.period_days))))
+    : PRIORITY_REFRESH_DAYS;
+  const lockedUntilMs = Number.isFinite(Number(raw.locked_until_ms)) ? Math.max(0, Number(raw.locked_until_ms)) : 0;
+  const totalSample = Number.isFinite(Number(raw.total_sample_size))
+    ? Math.max(0, Math.floor(Number(raw.total_sample_size)))
+    : 0;
+  const medianViews = Number.isFinite(Number(raw.median_views))
+    ? Math.max(0, Math.round(Number(raw.median_views) * 10) / 10)
+    : 0;
+  const weights = {};
+  if (raw.category_weights && typeof raw.category_weights === "object") {
+    for (const cat of CATEGORIES) {
+      const val = Number(raw.category_weights[cat]);
+      if (Number.isFinite(val)) weights[cat] = Math.round(val * 100) / 100;
+    }
+  }
+  return {
+    phase,
+    pending_phase: pendingPhase,
+    pending_hits: pendingHits,
+    priority_categories: normalizePriorityCategories(raw.priority_categories),
+    category_weights: weights,
+    period_days: periodDays,
+    locked_until_ms: lockedUntilMs,
+    last_refresh_kst: String(raw.last_refresh_kst || ""),
+    total_sample_size: totalSample,
+    median_views: medianViews,
+  };
+}
+
+export function applyMetricsToDistribution(prevDist, payload, nowMs = Date.now(), nowKstStr = "") {
+  const cur = normalizeDistribution(prevDist);
+  const next = {
+    ...cur,
+    priority_categories: [...cur.priority_categories],
+    category_weights: { ...cur.category_weights },
+  };
+  const totalSample = Number.isFinite(Number(payload?.total_sample_size))
+    ? Math.max(0, Math.floor(Number(payload.total_sample_size)))
+    : (Number.isFinite(Number(payload?.sample_size)) ? Math.max(0, Math.floor(Number(payload.sample_size))) : cur.total_sample_size);
+  const medianViews = Number.isFinite(Number(payload?.median_views))
+    ? Math.max(0, Math.round(Number(payload.median_views) * 10) / 10)
+    : cur.median_views;
+
+  next.total_sample_size = totalSample;
+  next.median_views = medianViews;
+
+  let graduated = false;
+  if (cur.phase === "growth") {
+    if (totalSample >= MATURE_MIN_POSTS && medianViews >= MATURE_MIN_MEDIAN_VIEWS) {
+      const hits = cur.pending_phase === "balanced_boost" ? cur.pending_hits + 1 : 1;
+      if (hits >= 2) {
+        next.phase = "balanced_boost";
+        next.pending_phase = null;
+        next.pending_hits = 0;
+        graduated = true;
+      } else {
+        next.pending_phase = "balanced_boost";
+        next.pending_hits = hits;
+      }
+    } else {
+      next.pending_phase = null;
+      next.pending_hits = 0;
+    }
+  }
+
+  let refreshed = false;
+  const forceRefresh = Boolean(payload?.force_refresh);
+  const lockExpired = !cur.last_refresh_kst || nowMs >= Number(cur.locked_until_ms || 0);
+  if (forceRefresh || lockExpired) {
+    if (Array.isArray(payload?.priority_categories) && payload.priority_categories.length > 0) {
+      next.priority_categories = normalizePriorityCategories(payload.priority_categories);
+    }
+    if (payload?.category_weights && typeof payload.category_weights === "object") {
+      const cleanW = {};
+      for (const cat of CATEGORIES) {
+        const val = Number(payload.category_weights[cat]);
+        if (Number.isFinite(val)) cleanW[cat] = Math.round(val * 100) / 100;
+      }
+      next.category_weights = cleanW;
+    }
+    const rawPeriod = Number(payload?.period_days);
+    const periodDays = Number.isFinite(rawPeriod)
+      ? Math.max(1, Math.min(30, Math.floor(rawPeriod)))
+      : (cur.period_days || PRIORITY_REFRESH_DAYS);
+    next.period_days = periodDays;
+    next.locked_until_ms = nowMs + periodDays * 24 * 60 * 60 * 1000;
+    next.last_refresh_kst = nowKstStr || cur.last_refresh_kst;
+    refreshed = true;
+  }
+
+  return { distribution: next, graduated, refreshed };
+}
 
 function defaultDailySupply() {
   return {
@@ -201,6 +335,7 @@ export function computeDailyPolicy(state, nowMs = Date.now()) {
   const kst = getKstInfo(nowMs);
   const todayStr = kst.dateTimeStr.slice(0, 10);
   const cadencePolicy = getCadencePolicy(state?.cadence);
+  const dist = normalizeDistribution(state?.distribution);
   const stats = summarizePublishLog(state?.publish_log, todayStr);
   const generalList = Array.isArray(state?.general) ? state.general : [];
   const globalList = Array.isArray(state?.global) ? state.global : [];
@@ -240,6 +375,13 @@ export function computeDailyPolicy(state, nowMs = Date.now()) {
     observedSupply,
     todayCategoryCounts: stats.todayCategoryCounts,
     lastCategory: stats.lastCategory,
+    distributionPhase: dist.phase,
+    priorityCategories: dist.priority_categories,
+    topPriorityCategories: dist.priority_categories.slice(0, 2),
+    priorityLockedUntilKst: dist.locked_until_ms ? getKstInfo(dist.locked_until_ms).dateTimeStr : "",
+    matureMinPosts: MATURE_MIN_POSTS,
+    matureMinMedianViews: MATURE_MIN_MEDIAN_VIEWS,
+    totalSampleSize: dist.total_sample_size,
   };
 }
 
@@ -269,6 +411,13 @@ function buildEffectivePolicyResponse(state, nowMs) {
     last_publish_ts: stats.lastPublishTs,
     median_views: cadence.median_views,
     sample_size: cadence.sample_size,
+    distribution_phase: policy.distributionPhase,
+    priority_categories: policy.priorityCategories,
+    top_priority_categories: policy.topPriorityCategories,
+    priority_locked_until_kst: policy.priorityLockedUntilKst,
+    mature_min_posts: policy.matureMinPosts,
+    mature_min_median_views: policy.matureMinMedianViews,
+    total_sample_size: policy.totalSampleSize,
   };
 }
 
@@ -298,6 +447,23 @@ function effectiveScore(item) {
   return Number.isFinite(raw) ? raw : 50;
 }
 
+function scoreGrowthCandidate(item, todayCategoryCounts, lastCategory, priorityCats, dailyCap) {
+  const cat = String(item?.category || "").trim();
+  const catCount = (todayCategoryCounts && cat && Object.prototype.hasOwnProperty.call(todayCategoryCounts, cat))
+    ? Number(todayCategoryCounts[cat] || 0)
+    : 0;
+  const maxPerCat = Math.max(2, Math.ceil(Number(dailyCap || 8) * 0.5));
+  const underCeiling = catCount < maxPerCat ? 0 : 1;
+  const rank = priorityCats.indexOf(cat);
+  const bonusTable = [12, 8, 2, -4];
+  const priorityBonus = rank >= 0 ? bonusTable[Math.min(rank, bonusTable.length - 1)] : 0;
+  const repeatPenalty = Boolean(lastCategory && cat && cat === lastCategory) ? -4 : 0;
+  return {
+    underCeiling,
+    boostedScore: effectiveScore(item) + priorityBonus + repeatPenalty,
+  };
+}
+
 export function pickDraftIndexForSlot(
   list,
   slotEntry,
@@ -305,6 +471,7 @@ export function pickDraftIndexForSlot(
   minScore = 0,
   todayCategoryCounts = null,
   lastCategory = "",
+  distOptions = null,
 ) {
   if (!Array.isArray(list) || list.length === 0) return -1;
   const minReadyAt = nowMs - MIN_OPTOUT_MINUTES * 60 * 1000;
@@ -318,6 +485,10 @@ export function pickDraftIndexForSlot(
   const pool = readyPool.filter((idx) => effectiveScore(list[idx]) >= threshold);
   if (pool.length === 0) return -1;
   const rule = (slotEntry && SLOT_RULES[slotEntry.time]) || { mode: "highest_score" };
+
+  const phase = distOptions?.phase === "growth" ? "growth" : "balanced_boost";
+  const priorityCats = normalizePriorityCategories(distOptions?.priorityCategories);
+  const dailyCap = Number(distOptions?.dailyCap || 8);
 
   const catCountFor = (idx) => {
     const cat = String(list[idx]?.category || "").trim();
@@ -338,9 +509,32 @@ export function pickDraftIndexForSlot(
     return 0;
   };
 
+  if (phase === "growth") {
+    pool.sort((a, b) => {
+      const ga = scoreGrowthCandidate(list[a], todayCategoryCounts, lastCategory, priorityCats, dailyCap);
+      const gb = scoreGrowthCandidate(list[b], todayCategoryCounts, lastCategory, priorityCats, dailyCap);
+      if (ga.underCeiling !== gb.underCeiling) return ga.underCeiling - gb.underCeiling;
+      if (Math.abs(gb.boostedScore - ga.boostedScore) > 0.01) return gb.boostedScore - ga.boostedScore;
+      const tierDiff = tierRankFor(a) - tierRankFor(b);
+      if (tierDiff !== 0) return tierDiff;
+      return Number(list[a]?.enqueued_at || 0) - Number(list[b]?.enqueued_at || 0);
+    });
+    return pool[0];
+  }
+
+  // Mature phase (`balanced_boost`): guarantee min 1/category first, then boost Top 2 priority categories on extra slots
+  const adjustedCountFor = (idx) => {
+    const c = catCountFor(idx);
+    if (c === 0) return 0;
+    const cat = String(list[idx]?.category || "").trim();
+    if (cat === priorityCats[0]) return c - 0.6;
+    if (cat === priorityCats[1]) return c - 0.3;
+    return c;
+  };
+
   pool.sort((a, b) => {
-    const catDiff = catCountFor(a) - catCountFor(b);
-    if (catDiff !== 0) return catDiff;
+    const adjDiff = adjustedCountFor(a) - adjustedCountFor(b);
+    if (Math.abs(adjDiff) > 0.001) return adjDiff;
     const repeatDiff = sameAsLastFor(a) - sameAsLastFor(b);
     if (repeatDiff !== 0) return repeatDiff;
     const tierDiff = tierRankFor(a) - tierRankFor(b);
@@ -451,6 +645,7 @@ async function loadState(env) {
       start_after_ms: 0,
       last_dry_alert_ms: 0,
       cadence: defaultCadence(),
+      distribution: defaultDistribution(),
       daily_supply: defaultDailySupply(),
       publish_log: [],
       general: [],
@@ -466,6 +661,7 @@ async function loadState(env) {
       start_after_ms: 0,
       last_dry_alert_ms: 0,
       cadence: defaultCadence(),
+      distribution: defaultDistribution(),
       daily_supply: defaultDailySupply(),
       publish_log: [],
       general: [],
@@ -479,6 +675,7 @@ async function loadState(env) {
     start_after_ms: Number(raw.start_after_ms || 0),
     last_dry_alert_ms: Number(raw.last_dry_alert_ms || 0),
     cadence: normalizeCadence(raw.cadence),
+    distribution: normalizeDistribution(raw.distribution),
     daily_supply: normalizeDailySupply(raw.daily_supply),
     publish_log: Array.isArray(raw.publish_log) ? raw.publish_log : [],
     general: Array.isArray(raw.general) ? raw.general : [],
@@ -495,6 +692,7 @@ async function saveState(env, state) {
     start_after_ms: Number(state.start_after_ms || 0),
     last_dry_alert_ms: Number(state.last_dry_alert_ms || 0),
     cadence: normalizeCadence(state.cadence),
+    distribution: normalizeDistribution(state.distribution),
     daily_supply: normalizeDailySupply(state.daily_supply),
     publish_log: (Array.isArray(state.publish_log) ? state.publish_log : []).slice(-30),
     general: state.general.slice(-30),
@@ -637,11 +835,19 @@ function formatQueueMessage(state, hhmm, nowMs = Date.now()) {
       manualList.map((x, i) => `  ${i + 1}. ${x.topic}`).join("\n")
     : "";
   const catSummary = CATEGORIES.map((c) => `${c} ${policy.todayCategoryCounts[c] || 0}`).join(" · ");
+  const phaseLabel =
+    policy.distributionPhase === "balanced_boost"
+      ? "균등분배+인기부스트 [확정]"
+      : `초기 노출확대 (졸업: 표본 ${policy.totalSampleSize}/${policy.matureMinPosts} · 중앙값 ${cadence.median_views}/${policy.matureMinMedianViews}뷰)`;
+  const priorityLine = policy.priorityCategories.map((c, idx) => `${idx + 1}.${c}`).join(" · ");
+  const refreshSuffix = policy.priorityLockedUntilKst ? ` (다음 갱신: ${policy.priorityLockedUntilKst.slice(0, 10)})` : "";
   const overnightLabel = policy.overnightCap > 0 ? `ON (최대 ${policy.overnightCap}건)` : "OFF (주간 폴백)";
   const overrideSuffix = policy.minScoreOverride !== null ? " [수동]" : " [자동]";
   return (
     `📋 이슈밸 예약 큐 현황\n` +
     `${statusLine}\n` +
+    `🎯 배분 모드: ${phaseLabel}\n` +
+    `🏆 우선순위: ${priorityLine}${refreshSuffix}\n` +
     `📈 최근 중앙값 조회수: ${cadence.median_views}뷰 (표본 ${cadence.sample_size}건)\n` +
     `🚦 오늘 발행: ${stats.todayCount}/${policy.dailyCap}건 (공급 ${policy.supplyCount}건 · 간격 ${policy.minGapHours}h · 컷오프 ${policy.minScore}점${overrideSuffix})\n` +
     `🗂 오늘 카테고리: ${catSummary}\n` +
@@ -822,11 +1028,10 @@ async function handleTextCommand(env, msg, allowedId, nowMs) {
         "• /재개 : 정시 자동 발행 재개\n" +
         "• /주제 <키워드> : 특정 이슈 초안 즉시 생성\n" +
         "• 미리보기 메시지에 답장 : 본인 한 줄 코멘트를 캡션 첫 줄에 추가 ('삭제'로 제거)\n\n" +
-        "당일 공급 기반 일 4~8건 · 4개 분야 균등 분배 (최소 4건 ~ 최대 8건)\n" +
-        "• 공급 ≤4건: 목표 4건 · 간격 3h · 새벽 1건\n" +
-        "• 공급 5건: 목표 5건 · 간격 2.5h · 새벽 1건\n" +
-        "• 공급 6건: 목표 6건 · 간격 2h · 새벽 2건\n" +
-        "• 공급 ≥7건: 목표 7~8건 · 간격 1.5h · 새벽 2건\n" +
+        "당일 공급 기반 일 4~8건 · 2단계 카테고리 배분 (7일 자동 갱신)\n" +
+        "• 1단계(초기 노출확대): 우선 카테고리(1·2위) 집중 · 단일 분야 50% 상한\n" +
+        "• 2단계(표본 20건+ & 중앙값 100뷰+ 2회 연속 확정): 4분야 최소 1건 균등 + 인기 부스트\n" +
+        "• 공급 ≤4건: 3h/새벽1 · 5건: 2.5h/새벽1 · 6건: 2h/새벽2 · 7~8건: 1.5h/새벽2\n" +
         "• 조회수 연동 컷오프: Cold 56 · Warm 54 · Traction 52 · Scale 50",
     });
   }
@@ -869,6 +1074,11 @@ export async function runScheduledTick(env, nowMs = Date.now()) {
     } else if (queueKey === "global" && todayOvernightCount >= policy.overnightCap) {
       publishResult = { triggered: false, reason: "overnight_disabled_for_tier", tier: policy.tier, overnight_cap: policy.overnightCap };
     } else {
+      const distOptions = {
+        phase: policy.distributionPhase,
+        priorityCategories: policy.priorityCategories,
+        dailyCap: policy.dailyCap,
+      };
       let activeQueue = queueKey;
       let pickIdx = pickDraftIndexForSlot(
         state[queueKey],
@@ -877,8 +1087,9 @@ export async function runScheduledTick(env, nowMs = Date.now()) {
         policy.minScore,
         policy.todayCategoryCounts,
         policy.lastCategory,
+        distOptions,
       );
-      // Daytime global fallback: fill missing IT·생활·국제 category or empty general queue
+      // Daytime global fallback: phase-aware comparison between general and global queues
       if (queueKey === "general" && state.global.length > 0) {
         const globIdx = pickDraftIndexForSlot(
           state.global,
@@ -887,11 +1098,31 @@ export async function runScheduledTick(env, nowMs = Date.now()) {
           policy.minScore,
           policy.todayCategoryCounts,
           policy.lastCategory,
+          distOptions,
         );
         if (globIdx >= 0) {
           if (pickIdx < 0) {
             activeQueue = "global";
             pickIdx = globIdx;
+          } else if (policy.distributionPhase === "growth") {
+            const gs = scoreGrowthCandidate(
+              state.general[pickIdx],
+              policy.todayCategoryCounts,
+              policy.lastCategory,
+              policy.priorityCategories,
+              policy.dailyCap,
+            );
+            const ls = scoreGrowthCandidate(
+              state.global[globIdx],
+              policy.todayCategoryCounts,
+              policy.lastCategory,
+              policy.priorityCategories,
+              policy.dailyCap,
+            );
+            if (ls.underCeiling === 0 && (gs.underCeiling > 0 || ls.boostedScore >= gs.boostedScore + 4)) {
+              activeQueue = "global";
+              pickIdx = globIdx;
+            }
           } else {
             const genCat = String(state.general[pickIdx]?.category || "").trim();
             const globCat = String(state.global[globIdx]?.category || "").trim();
@@ -1034,6 +1265,7 @@ export default {
             start_after_ms: state.start_after_ms,
             start_after_kst: state.start_after_ms ? getKstInfo(state.start_after_ms).dateTimeStr : "",
             cadence: state.cadence,
+            distribution: state.distribution,
             daily_supply: state.daily_supply,
             effective_policy: buildEffectivePolicyResponse(state, nowMs),
             general_count: state.general.length,
@@ -1115,11 +1347,36 @@ export default {
           body?.sample_size,
           updatedKst,
         );
+        const distRes = applyMetricsToDistribution(
+          state.distribution,
+          body,
+          nowMs,
+          updatedKst,
+        );
+        state.distribution = distRes.distribution;
         await saveState(env, state);
+
+        if (distRes.graduated) {
+          const chatId = String(env.ALLOWED_USER_ID || "").trim();
+          if (chatId && env.TELEGRAM_BOT_TOKEN) {
+            const orderLine = state.distribution.priority_categories.map((c, i) => `${i + 1}.${c}`).join(" · ");
+            await tgApi(env, "sendMessage", {
+              chat_id: chatId,
+              text:
+                `🎉 이슈밸 카테고리 배분 2단계 졸업 확정!\n` +
+                `• 기준 달성: 표본 ${state.distribution.total_sample_size}건 · 중앙값 ${state.distribution.median_views}뷰 (2회 연속)\n` +
+                `• 전환 모드: 균등분배(4분야 최소 1건) + 인기 카테고리 부스트 [확정]\n` +
+                `• 현재 우선순위: ${orderLine}`,
+            }).catch(() => {});
+          }
+        }
         return new Response(
           JSON.stringify({
             ok: true,
             cadence: state.cadence,
+            distribution: state.distribution,
+            graduated: distRes.graduated,
+            refreshed: distRes.refreshed,
             daily_supply: state.daily_supply,
             effective_policy: buildEffectivePolicyResponse(state, nowMs),
           }),

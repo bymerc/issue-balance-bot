@@ -170,6 +170,16 @@
   3. **4분야 균등 선택 (`pickDraftIndexForSlot`)**: 당일 발행 적은 카테고리 → 직전 글과 다른 카테고리 → 슬롯 티어 → 점수 → FIFO 순으로 선정하며, 주간 슬롯에서 `IT·생활·국제`가 비어 있을 때 글로벌 큐 보충 허용. `publish_log`에 `category` 기록.
   4. **버퍼 상향 & 부족 분야 우선 충전**: `TARGET_GENERAL=6 / TARGET_GLOBAL=2`, 충전 기준 `eff_gen <= 3 or eff_glob == 0`, `gate.py` 배치 상한 `gen<=4, glob<=2` 및 `missing_categories` 우선순위 프롬프트 주입.
 
+### 결정 ⑨ 조회수+반응 종합 2단계 카테고리 배분 · 7일 자동 갱신 · 댓글 활성화 (2026-12-31)
+- **배경**: 초기 `insights_learner.py`가 자체 첫 답글(투표) `replies: 1`을 외부 댓글로 오인해 참여도에 `+12.0` 과대 가산하던 버그가 있었고, 실제 외부 댓글 수는 0건이었음. 또한 초기 계정에서는 균등분배보다 노출이 잘 나오는 분야 집중이 유리함.
+- **적용 사항 (`scripts/insights_learner.py`, `cloudflare_worker/src/index.js`, `scripts/issue_selector.py`, `scripts/agent_pipeline.py`, `gate.py`)**:
+  1. **자체 댓글(투표) 제외 실댓글 집계**: `GET /{pid}/replies`로 본인(`issue.balance`)을 제외한 외부 댓글만 `real_replies`로 집계해 참여도(`views*0.1 + likes*3 + real_replies*12 + reposts*15 + quotes*20`) 산출.
+  2. **7일 주기 우선 카테고리 자동 갱신 (`POST /queue/metrics`)**: 7일 창(표본 부족 시 14/30일 확장)의 조회수+반응 종합 순위를 `locked_until_ms`(7일 잠금) 단위로 Worker KV `distribution`에 반영.
+  3. **2단계 배분 모드 자동 졸업 (`growth` → `balanced_boost`)**:
+     - `1단계(growth · 초기 노출확대)`: 우선 카테고리(1·2위) 가점 집중(`+12/+8/+2/-4`), 단일 분야 하루 50%(최소 2건) 상한으로 과쏠림 방지.
+     - `2단계(balanced_boost · 균등분배+인기부스트 확정)`: 누적 표본 `≥20건` & 중앙값 `≥100뷰`를 2회 연속 충족 시 자동 졸업·확정(텔레그램 1회 알림). 4분야 최소 1건씩 보장 후 추가 슬롯(5~8건째)을 인기 1·2위에 부스트 배정.
+  4. **댓글 전환형 카피·투표 & 실시간 새 댓글 알림**: `CAPTION_STYLES`를 열린 딜레마/기준선 중심으로 개편(닫힌 마무리 및 관료·추상 투표 선택지 금지), `check-replies`를 매시간 0-쿼터 체크해 외부 댓글 유입 시 즉시 텔레그램 알림 발송.
+
 ---
 
 ## 4. `manual_topic` 수동 주제 지정 사용법
