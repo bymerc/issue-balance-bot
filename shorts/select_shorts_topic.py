@@ -22,7 +22,11 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 KST = timezone(timedelta(hours=9))
-DILEMMA_BANK_PATH = ROOT.parent / "choice_spinoff" / "dilemma_bank.json"
+ARCHIVE_DIR = ROOT / "drafts" / "archive"
+DILEMMA_BANK_CANDIDATES = (
+    ROOT / "shorts" / "dilemma_bank.json",
+    ROOT.parent / "choice_spinoff" / "dilemma_bank.json",
+)
 POSTED_SHORTS_PATH = ROOT / "shorts" / "posted_shorts.json"
 
 SHORTS_VIRAL_TRIGGERS = (
@@ -74,11 +78,19 @@ def score_shorts_viral(cand: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _resolve_dilemma_bank_path() -> Path | None:
+    for cand in DILEMMA_BANK_CANDIDATES:
+        if cand.exists():
+            return cand
+    return None
+
+
 def load_dilemma_bank_candidates(month: int) -> list[dict[str, Any]]:
-    if not DILEMMA_BANK_PATH.exists():
+    bank_path = _resolve_dilemma_bank_path()
+    if not bank_path:
         return []
     try:
-        items = json.loads(DILEMMA_BANK_PATH.read_text(encoding="utf-8"))
+        items = json.loads(bank_path.read_text(encoding="utf-8"))
     except Exception:
         return []
     out: list[dict[str, Any]] = []
@@ -99,6 +111,69 @@ def load_dilemma_bank_candidates(month: int) -> list[dict[str, Any]]:
     return out
 
 
+def _parse_created_kst(value: str) -> datetime | None:
+    s = (value or "").strip()
+    for fmt in ("%Y-%m-%d %H:%M", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(s, fmt).replace(tzinfo=KST)
+        except ValueError:
+            continue
+    return None
+
+
+def select_from_archive(top_n: int = 2, lookback_hours: int = 48) -> dict[str, Any]:
+    """Rank already-verified `drafts/archive/*.json` entries by shorts_viral score (0 extra LLM cost)."""
+    now = datetime.now(KST)
+    posted_shorts = _load_posted_shorts()
+    used_ids = {str(x.get("draft_id") or "").strip() for x in posted_shorts if x.get("draft_id")}
+    cutoff = now - timedelta(hours=max(1, int(lookback_hours)))
+
+    ranked: list[dict[str, Any]] = []
+    if ARCHIVE_DIR.exists():
+        for path in sorted(ARCHIVE_DIR.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True):
+            try:
+                meta = json.loads(path.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            draft_id = str(meta.get("draft_id") or path.stem).strip()
+            if not draft_id or draft_id in used_ids:
+                continue
+            created_dt = _parse_created_kst(str(meta.get("created_kst") or ""))
+            if created_dt and created_dt < cutoff:
+                continue
+            vs = meta.get("vs_json") or {}
+            title = str(vs.get("s1Title") or meta.get("title") or "").strip()
+            if not title:
+                continue
+            category = str(meta.get("category") or vs.get("category") or "").strip()
+            base_score = float(meta.get("priority_score") or 50.0)
+            tier = str(meta.get("tier") or vs.get("tier") or "mid").strip().lower()
+            text = f"{title} {vs.get('s1Fact', '')} {meta.get('issue_cluster', '')}".lower()
+            viral_hits = sum(1 for kw in SHORTS_VIRAL_TRIGGERS if kw in text)
+            tier_bonus = 10.0 if tier == "buzz" else (6.0 if tier == "mid" else 2.0)
+            pol_penalty = -12.0 if category == "정치" and viral_hits == 0 else 0.0
+            viral_score = round(base_score + min(18.0, viral_hits * 4.0) + tier_bonus + pol_penalty, 1)
+            ranked.append({
+                "draft_id": draft_id,
+                "draft_path": str(path.relative_to(ROOT)),
+                "title": title,
+                "category": category,
+                "tier": tier,
+                "created_kst": str(meta.get("created_kst") or ""),
+                "priority_score": round(base_score, 1),
+                "shorts_viral_hits": viral_hits,
+                "shorts_viral_score": viral_score,
+                "source_track": "archive_verified",
+            })
+    ranked.sort(key=lambda x: x["shorts_viral_score"], reverse=True)
+    return {
+        "profile": "shorts_viral_archive",
+        "generated_kst": now.strftime("%Y-%m-%d %H:%M"),
+        "lookback_hours": int(lookback_hours),
+        "candidates": ranked[: max(1, int(top_n))],
+    }
+
+
 def select_shorts_candidates(top_n: int = 5, include_dilemma_bank: bool = True, offline_only: bool = False) -> dict[str, Any]:
     now = datetime.now(KST)
     posted_shorts = _load_posted_shorts()
@@ -106,21 +181,13 @@ def select_shorts_candidates(top_n: int = 5, include_dilemma_bank: bool = True, 
 
     news_ranked: list[dict[str, Any]] = []
     if not offline_only:
-        from collect_news import TRUSTED_OUTLETS, collect_general_news  # noqa: E402
-        from issue_selector import evaluate_and_rank_clusters  # noqa: E402
+        from collect_news import collect_articles_with_pool  # noqa: E402
 
-        bundle = collect_general_news()
-        articles = bundle.get("all_articles") or bundle.get("articles") or []
-        evaluated = evaluate_and_rank_clusters(
-            articles=articles,
-            posted_history=posted_shorts,
+        bundle = collect_articles_with_pool(
             topic_mode="general",
-            trusted_outlets=TRUSTED_OUTLETS,
-            top_n=20,
-            buzz_top_n=8,
-            now_dt=now,
+            posted_history=posted_shorts,
         )
-        pool = (evaluated.get("recommended_issues") or []) + (evaluated.get("recommended_buzz_issues") or [])
+        pool = (bundle.get("recommended_issues") or []) + (bundle.get("recommended_buzz_issues") or [])
         seen: set[str] = set()
         for c in pool:
             t = c.get("topic", "")
@@ -148,14 +215,19 @@ def main() -> None:
     parser.add_argument("--top", type=int, default=5)
     parser.add_argument("--no-bank", action="store_true", help="Exclude choice_spinoff dilemma_bank.json")
     parser.add_argument("--offline", action="store_true", help="Use dilemma_bank.json only (no RSS network)")
+    parser.add_argument("--from-archive", action="store_true", help="Rank verified drafts/archive/*.json (0 LLM cost)")
+    parser.add_argument("--lookback-hours", type=int, default=48, help="Archive lookback window in hours")
     parser.add_argument("-o", "--output", type=Path, default=None)
     args = parser.parse_args()
 
-    res = select_shorts_candidates(
-        top_n=args.top,
-        include_dilemma_bank=not args.no_bank,
-        offline_only=args.offline,
-    )
+    if args.from_archive:
+        res = select_from_archive(top_n=args.top, lookback_hours=args.lookback_hours)
+    else:
+        res = select_shorts_candidates(
+            top_n=args.top,
+            include_dilemma_bank=not args.no_bank,
+            offline_only=args.offline,
+        )
     text = json.dumps(res, ensure_ascii=False, indent=2)
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)

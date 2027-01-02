@@ -23,6 +23,49 @@ def _strip_quotes(text: str) -> str:
     return _clean(text).strip("“”\"'‘’")
 
 
+def _truncate_word_safe(text: str, max_len: int) -> str:
+    cleaned = _clean(text)
+    if len(cleaned) <= max_len:
+        return cleaned
+    words = cleaned.split()
+    acc: list[str] = []
+    for w in words:
+        cand = " ".join(acc + [w])
+        if len(cand) <= max_len - 1:
+            acc.append(w)
+        else:
+            break
+    if acc:
+        return " ".join(acc).rstrip(",.;:") + "…"
+    return cleaned[: max(1, max_len - 1)] + "…"
+
+
+def _split_korean_two_lines(text: str, max_first: int = 12) -> tuple[str, str]:
+    """Split a Korean headline cleanly on word boundaries without slicing syllables."""
+    cleaned = _clean(text)
+    if not cleaned:
+        return "", ""
+    words = cleaned.split()
+    if len(words) == 1:
+        return (cleaned, "") if len(cleaned) <= max_first + 4 else (cleaned[:max_first], cleaned[max_first:])
+    if len(cleaned) <= max_first:
+        return cleaned, ""
+    line1_words: list[str] = []
+    best_split = 1
+    best_diff = 999
+    target = len(cleaned) / 2.0
+    for idx in range(1, len(words)):
+        left = " ".join(words[:idx])
+        right = " ".join(words[idx:])
+        diff = abs(len(left) - target)
+        if len(left) <= max_first + 2 and diff < best_diff:
+            best_diff = diff
+            best_split = idx
+    line1_words = words[:best_split]
+    line2_words = words[best_split:]
+    return " ".join(line1_words), " ".join(line2_words)
+
+
 def _chunk_caption(text: str, highlight: str = "") -> list[list[str]]:
     """Split a Korean sentence into punchy 2~4 word caption chunks [line, highlight]."""
     words = _clean(text).split()
@@ -75,6 +118,7 @@ def build_v3_script(draft: dict[str, Any]) -> dict[str, Any]:
     # Extract big highlight number if present for Fact count-up
     m_num = re.search(r"(\d[\d,.]*\s*(?:조|억|만\s*원|원|%|년|명))", f"{title} {fact}")
     hero_stat = m_num.group(1) if m_num else "핵심 팩트"
+    head_top, head_bottom = _split_korean_two_lines(title, max_first=12)
 
     beats = [
         {
@@ -83,8 +127,8 @@ def build_v3_script(draft: dict[str, Any]) -> dict[str, Any]:
             "bg_key": "hook",
             "zoom_in": True,
             "badge": f"HOT · {category}",
-            "headline_top": title[:12].strip(),
-            "headline_bottom": title[12:].strip() or "당신의 선택은?",
+            "headline_top": head_top,
+            "headline_bottom": head_bottom or "당신의 선택은?",
             "sub_pill": f"{left_label}  VS  {right_label}",
             "insert_tag": f"KEYWORD · {category}",
             "insert_query": title,
@@ -98,7 +142,7 @@ def build_v3_script(draft: dict[str, Any]) -> dict[str, Any]:
             "zoom_in": True,
             "stat_label": "지금 핵심 쟁점",
             "stat_value": hero_stat,
-            "fact_quote": fact[:34] + ("…" if len(fact) > 34 else ""),
+            "fact_quote": _truncate_word_safe(fact, 34),
             "narration": fact_nar,
             "chunks": _chunk_caption(fact_nar, hero_stat),
         },

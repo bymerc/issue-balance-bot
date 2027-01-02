@@ -111,13 +111,23 @@ def upload_video(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Upload rendered Shorts MP4 via YouTube Data API v3")
     parser.add_argument("mp4_path", type=Path)
-    parser.add_argument("script_json", type=Path)
+    parser.add_argument("script_json", nargs="?", type=Path, default=None)
+    parser.add_argument("--script", dest="script_flag", type=Path, default=None, help="Path to v3 script JSON (alias for positional script_json)")
     parser.add_argument("--privacy", choices=["private", "unlisted", "public"], default="private")
     parser.add_argument("--publish-at", default=None, help="Optional RFC3339 timestamp when privacy=private")
+    parser.add_argument("--result-out", type=Path, default=None, help="Optional path to write upload result JSON")
     args = parser.parse_args()
 
-    res = upload_video(args.mp4_path, args.script_json, privacy=args.privacy, publish_at_iso=args.publish_at)
-    print(json.dumps(res, ensure_ascii=False, indent=2))
+    resolved_script = args.script_flag or args.script_json
+    if resolved_script is None:
+        parser.error("Provide script_json positionally or via --script <path>")
+
+    res = upload_video(args.mp4_path, resolved_script, privacy=args.privacy, publish_at_iso=args.publish_at)
+    text = json.dumps(res, ensure_ascii=False, indent=2)
+    if args.result_out:
+        args.result_out.parent.mkdir(parents=True, exist_ok=True)
+        args.result_out.write_text(text, encoding="utf-8")
+    print(text)
 
 
 if __name__ == "__main__":

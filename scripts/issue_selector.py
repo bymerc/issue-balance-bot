@@ -214,11 +214,11 @@ CATEGORY_DEFAULT_ACTIVE_TAG: dict[str, str] = {
 }
 
 CAPTION_STYLES: list[tuple[str, str]] = [
-    ("dilemma_choice", "구체 금액·조건 1줄 → 양측 충돌 핵심 1줄 → 'A를 감수할지 B를 택할지' 당사자 딜레마 1줄(닫힌 '정리했습니다/팽팽하다' 금지)"),
-    ("stat_contrast", "핵심 숫자·팩트 1줄 → 같은 수치를 정반대로 읽는 양측 논리 2줄(닫힌 마무리 금지)"),
-    ("scene_hook", "독자가 일상·직장·지갑에서 바로 겪는 장면 1줄 → 여기서 갈리는 찬반 기준 1~2줄"),
-    ("cutoff_question", "'어디까지 허용할 수 있나' 기준선을 짚는 직설 질문 1줄 → 상반된 근거 2줄"),
-    ("stakeholder_split", "서로 다른 이해당사자 2곳의 실제 이득·부담을 나란히 대비 2~3줄(질문 없이 열린 여운)"),
+    ("dilemma_choice", "2~3줄 초압축(80~150자): 핵심 숫자·조건 1줄 → 'A를 감수할지 B를 택할지' 딜레마 1줄(닫힌 '정리했습니다/팽팽하다' 금지)"),
+    ("stat_contrast", "2~3줄 초압축(80~150자): 숫자·팩트 1줄 → 같은 숫자를 정반대로 읽는 1줄 대비(닫힌 마무리 금지)"),
+    ("scene_hook", "2~3줄 초압축(80~150자): 일상·직장·지갑 장면 1줄 → 갈리는 찬반 기준 1줄"),
+    ("cutoff_question", "2~3줄 초압축(80~150자): '어디까지 허용되나' 직설 질문 1줄 → 핵심 근거 1~2줄"),
+    ("stakeholder_split", "2~3줄 초압축(80~150자): 이해당사자 2곳 이득·부담 대비 2줄(질문 없이 열린 여운)"),
 ]
 
 CAPTION_FORBIDDEN_RE = re.compile(
@@ -228,6 +228,8 @@ CAPTION_FORBIDDEN_RE = re.compile(
     r"저도\s*(?:어제|매번|요즘|항상)|개인적으로\s*저도|솔직히\s*저도)",
     re.IGNORECASE,
 )
+
+POLL_CLICHE_RE = re.compile(r"(타당한\s*조치|원칙적\s*집행|신중한\s*검토\s*필요|적극적\s*추진\s*필요|종합적\s*판단)")
 
 MECHANICAL_TITLE_SUFFIXES: tuple[str, ...] = (
     "타당할까?",
@@ -319,7 +321,7 @@ def pick_next_caption_style(
         sid, guide = CAPTION_STYLES[(start_idx + offset) % len(CAPTION_STYLES)]
         if sid in last_two_styles:
             continue
-        if sid == "question_hook" and ends_q_streak:
+        if sid == "cutoff_question" and ends_q_streak:
             continue
         return {"id": sid, "guide": guide}
 
@@ -336,10 +338,10 @@ def validate_threads_caption(
     issues: list[str] = []
     if not text:
         return ["캡션이 비어 있습니다."]
-    if len(text) < 60:
-        issues.append(f"캡션이 너무 짧습니다 ({len(text)}자 < 60자).")
-    if len(text) > 360:
-        issues.append(f"캡션이 너무 깁니다 ({len(text)}자 > 360자).")
+    if len(text) < 50:
+        issues.append(f"캡션이 너무 짧습니다 ({len(text)}자 < 50자).")
+    if len(text) > 240:
+        issues.append(f"캡션이 너무 깁니다 ({len(text)}자 > 240자, 모바일 접힘 방지 권장 80~150자).")
 
     m = CAPTION_FORBIDDEN_RE.search(text)
     if m:
@@ -370,6 +372,27 @@ def validate_threads_caption(
     if text.endswith("?") and len(last_two) >= 2 and all(p.endswith("?") for p in last_two):
         issues.append("최근 2건이 모두 질문형('?')으로 끝났습니다. 이번 글은 평서문으로 마무리하세요.")
 
+    return issues
+
+
+def validate_poll_fields(question: str, option_a: str, option_b: str) -> list[str]:
+    """Validate low-friction Threads poll copy (concise question & 1-second tappable choices)."""
+    q = (question or "").strip()
+    a = (option_a or "").strip()
+    b = (option_b or "").strip()
+    issues: list[str] = []
+    if not q or not a or not b:
+        return ["투표 질문 또는 선택지가 비어 있습니다."]
+    if len(q) > 55:
+        issues.append(f"투표 질문이 깁니다 ({len(q)}자 > 최대 55자, 권장 40자 이내).")
+    for lbl, opt in (("A", a), ("B", b)):
+        if len(opt) > 18:
+            issues.append(f"투표 선택지 {lbl}가 깁니다 ({len(opt)}자 > 최대 18자, 권장 16자 이내).")
+        m = POLL_CLICHE_RE.search(opt)
+        if m:
+            issues.append(f"투표 선택지 {lbl}에 관료·추상 표현 포함: '{m.group(0)}'")
+    if a == b:
+        issues.append("투표 선택지 A와 B가 동일합니다.")
     return issues
 
 NON_VS_SPECTACLE_RE = re.compile(

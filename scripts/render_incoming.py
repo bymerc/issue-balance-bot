@@ -13,6 +13,7 @@ from typing import Any
 
 import requests
 
+from git_sync import git_commit_and_push
 from render_cards import render_three_slides
 from telegram_bot import send_error_alert, send_queued_preview
 
@@ -94,50 +95,11 @@ def _enqueue_worker_batch(items: list[tuple[dict[str, Any], str]]) -> dict[str, 
 
 
 def _git_commit_and_push(msg: str) -> None:
-    subprocess.run(["git", "config", "user.name", "issue-balance-bot"], cwd=ROOT, check=True)
-    subprocess.run(["git", "config", "user.email", "bot@issue-balance.local"], cwd=ROOT, check=True)
-    subprocess.run(
-        ["git", "add", "-A", "docs/media", "drafts/latest", "drafts/archive", "drafts/incoming"],
-        cwd=ROOT,
-        check=True,
+    git_commit_and_push(
+        root=ROOT,
+        paths=["docs/media", "drafts/latest", "drafts/archive", "drafts/incoming"],
+        message=msg,
     )
-    diff = subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=ROOT)
-    if diff.returncode != 0:
-        subprocess.run(["git", "commit", "-m", msg], cwd=ROOT, check=True)
-        max_attempts = 4
-        for attempt in range(1, max_attempts + 1):
-            pull_res = subprocess.run(
-                ["git", "pull", "--rebase", "--autostash", "origin", "main"],
-                cwd=ROOT,
-                capture_output=True,
-                text=True,
-            )
-            if pull_res.returncode != 0:
-                subprocess.run(["git", "rebase", "--abort"], cwd=ROOT, capture_output=True)
-                print(f"[git pull attempt {attempt}/{max_attempts}] failed:\n{pull_res.stdout}{pull_res.stderr}")
-                if attempt == max_attempts:
-                    pull_res.check_returncode()
-                time.sleep(attempt)
-                continue
-            push_res = subprocess.run(
-                ["git", "push", "origin", "HEAD:main"],
-                cwd=ROOT,
-                capture_output=True,
-                text=True,
-            )
-            if push_res.returncode == 0:
-                if push_res.stdout or push_res.stderr:
-                    print(f"{push_res.stdout}{push_res.stderr}", end="")
-                return
-            err_text = f"{push_res.stdout}{push_res.stderr}"
-            print(f"[git push attempt {attempt}/{max_attempts}] failed:\n{err_text}")
-            retryable = any(
-                tok in err_text.lower()
-                for tok in ("cannot lock ref", "non-fast-forward", "fetch first", "[rejected]", "remote rejected")
-            )
-            if not retryable or attempt == max_attempts:
-                push_res.check_returncode()
-            time.sleep(attempt)
 
 
 def run() -> None:

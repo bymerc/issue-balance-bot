@@ -1,4 +1,4 @@
-const CALLBACK_RE = /^(approve|reject|cancel):([A-Za-z0-9_-]{1,50})$/;
+export const CALLBACK_RE = /^(approve|reject|cancel|shorts):([A-Za-z0-9_-]{1,50})$/;
 const STATE_KEY = "queue_state_v1";
 
 // Daily 12 publish slots (KST): 9 daytime general + 3 overnight global
@@ -13,9 +13,10 @@ const CATEGORIES = ["정치", "경제·부동산", "사회·교육·노동", "IT
 const DEFAULT_GROWTH_PRIORITY = ["IT·생활·국제", "경제·부동산", "사회·교육·노동", "정치"];
 const MATURE_MIN_POSTS = 20;
 const MATURE_MIN_MEDIAN_VIEWS = 100;
+const GROWTH_PRIORITY_REFRESH_DAYS = 3;
 const PRIORITY_REFRESH_DAYS = 7;
-const DAILY_MIN_TARGET = 4;
 const DAILY_MAX_CAP = 8;
+const SHORTS_DAILY_CAP = 2;
 const MIN_GAP_GRACE_MS = 5 * 60 * 1000; // 5m cron jitter grace so 07:30:34 doesn't miss 11:00:00
 
 const MAX_DRAFT_AGE_HOURS = 48;
@@ -23,12 +24,52 @@ const MIN_OPTOUT_MINUTES = 10;
 const DRY_ALERT_AFTER_MS = 48 * 60 * 60 * 1000;
 const DRY_ALERT_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 
-const CADENCE_TIER_ORDER = ["cold", "warm", "traction", "scale"];
-const CADENCE_TIERS = {
-  cold: { tier: "cold", label: "초기(Cold)", dailyCap: 2, minGapHours: 5, minScore: 56, overnightCap: 0 },
-  warm: { tier: "warm", label: "반응(Warm)", dailyCap: 4, minGapHours: 3.5, minScore: 54, overnightCap: 0 },
-  traction: { tier: "traction", label: "안착(Traction)", dailyCap: 6, minGapHours: 2.5, minScore: 52, overnightCap: 1 },
-  scale: { tier: "scale", label: "확장(Scale)", dailyCap: 8, minGapHours: 2, minScore: 50, overnightCap: 2 },
+export const CADENCE_TIER_ORDER = ["cold", "warm", "traction", "scale"];
+export const CADENCE_TIERS = {
+  cold: {
+    tier: "cold",
+    label: "초기(Cold)",
+    dailyCap: 2,
+    minGapHours: 5,
+    minScore: 60,
+    overnightCap: 0,
+    targetGeneral: 3,
+    targetGlobal: 0,
+    refillThreshold: 1,
+  },
+  warm: {
+    tier: "warm",
+    label: "반응(Warm)",
+    dailyCap: 4,
+    minGapHours: 3.5,
+    minScore: 57,
+    overnightCap: 0,
+    targetGeneral: 4,
+    targetGlobal: 0,
+    refillThreshold: 2,
+  },
+  traction: {
+    tier: "traction",
+    label: "안착(Traction)",
+    dailyCap: 6,
+    minGapHours: 2.5,
+    minScore: 54,
+    overnightCap: 1,
+    targetGeneral: 5,
+    targetGlobal: 1,
+    refillThreshold: 2,
+  },
+  scale: {
+    tier: "scale",
+    label: "확장(Scale)",
+    dailyCap: 8,
+    minGapHours: 2,
+    minScore: 52,
+    overnightCap: 2,
+    targetGeneral: 6,
+    targetGlobal: 2,
+    refillThreshold: 3,
+  },
 };
 
 function defaultDistribution() {
@@ -38,7 +79,7 @@ function defaultDistribution() {
     pending_hits: 0,
     priority_categories: [...DEFAULT_GROWTH_PRIORITY],
     category_weights: {},
-    period_days: PRIORITY_REFRESH_DAYS,
+    period_days: GROWTH_PRIORITY_REFRESH_DAYS,
     locked_until_ms: 0,
     last_refresh_kst: "",
     total_sample_size: 0,
@@ -135,7 +176,15 @@ export function applyMetricsToDistribution(prevDist, payload, nowMs = Date.now()
 
   let refreshed = false;
   const forceRefresh = Boolean(payload?.force_refresh);
-  const lockExpired = !cur.last_refresh_kst || nowMs >= Number(cur.locked_until_ms || 0);
+  const defaultPeriodDays = next.phase === "balanced_boost" ? PRIORITY_REFRESH_DAYS : GROWTH_PRIORITY_REFRESH_DAYS;
+  const rawPeriod = Number(payload?.period_days);
+  const requestedShorterGrowthLock =
+    next.phase === "growth" &&
+    Number.isFinite(rawPeriod) &&
+    rawPeriod > 0 &&
+    rawPeriod <= GROWTH_PRIORITY_REFRESH_DAYS &&
+    Number(cur.period_days || PRIORITY_REFRESH_DAYS) > GROWTH_PRIORITY_REFRESH_DAYS;
+  const lockExpired = !cur.last_refresh_kst || nowMs >= Number(cur.locked_until_ms || 0) || requestedShorterGrowthLock;
   if (forceRefresh || lockExpired) {
     if (Array.isArray(payload?.priority_categories) && payload.priority_categories.length > 0) {
       next.priority_categories = normalizePriorityCategories(payload.priority_categories);
@@ -148,10 +197,9 @@ export function applyMetricsToDistribution(prevDist, payload, nowMs = Date.now()
       }
       next.category_weights = cleanW;
     }
-    const rawPeriod = Number(payload?.period_days);
     const periodDays = Number.isFinite(rawPeriod)
       ? Math.max(1, Math.min(30, Math.floor(rawPeriod)))
-      : (cur.period_days || PRIORITY_REFRESH_DAYS);
+      : defaultPeriodDays;
     next.period_days = periodDays;
     next.locked_until_ms = nowMs + periodDays * 24 * 60 * 60 * 1000;
     next.last_refresh_kst = nowKstStr || cur.last_refresh_kst;
@@ -209,6 +257,8 @@ function defaultCadence() {
     pending_hits: 0,
     median_views: 0,
     sample_size: 0,
+    recent_reactions_total: 0,
+    recent_avg_reactions: 0,
     min_score_override: null,
     updated_kst: "",
   };
@@ -222,6 +272,12 @@ function normalizeCadence(raw) {
   const pendingHits = Number.isFinite(Number(raw.pending_hits)) ? Math.max(0, Math.floor(Number(raw.pending_hits))) : 0;
   const medianViews = Number.isFinite(Number(raw.median_views)) ? Math.max(0, Number(raw.median_views)) : 0;
   const sampleSize = Number.isFinite(Number(raw.sample_size)) ? Math.max(0, Math.floor(Number(raw.sample_size))) : 0;
+  const reactionsTotal = Number.isFinite(Number(raw.recent_reactions_total))
+    ? Math.max(0, Math.floor(Number(raw.recent_reactions_total)))
+    : 0;
+  const avgReactions = Number.isFinite(Number(raw.recent_avg_reactions))
+    ? Math.max(0, Math.round(Number(raw.recent_avg_reactions) * 100) / 100)
+    : 0;
   const overrideRaw = raw.min_score_override;
   const minScoreOverride =
     overrideRaw !== null && overrideRaw !== undefined && overrideRaw !== "" && Number.isFinite(Number(overrideRaw))
@@ -233,15 +289,19 @@ function normalizeCadence(raw) {
     pending_hits: pendingHits,
     median_views: Math.round(medianViews * 10) / 10,
     sample_size: sampleSize,
+    recent_reactions_total: reactionsTotal,
+    recent_avg_reactions: avgReactions,
     min_score_override: minScoreOverride,
     updated_kst: String(raw.updated_kst || ""),
   };
 }
 
-function targetTierForMedianViews(medianViews) {
+export function targetTierForMetrics(medianViews, recentReactionsTotal = 0, recentAvgReactions = 0) {
   const v = Number(medianViews || 0);
-  if (v >= 2000) return "scale";
-  if (v >= 500) return "traction";
+  const rt = Number(recentReactionsTotal || 0);
+  const ra = Number(recentAvgReactions || 0);
+  if (v >= 2000 && ra >= 1.0) return "scale";
+  if (v >= 500 && rt >= 1) return "traction";
   if (v >= 100) return "warm";
   return "cold";
 }
@@ -256,11 +316,18 @@ export function getCadencePolicy(cadence) {
   };
 }
 
-export function applyMetricsToCadence(prevCadence, medianViews, sampleSize, nowKstStr = "") {
+export function applyMetricsToCadence(prevCadence, medianViews, sampleSize, nowKstStr = "", externalMetrics = null) {
   const cur = normalizeCadence(prevCadence);
   const mv = Number.isFinite(Number(medianViews)) ? Math.max(0, Math.round(Number(medianViews) * 10) / 10) : cur.median_views;
   const ss = Number.isFinite(Number(sampleSize)) ? Math.max(0, Math.floor(Number(sampleSize))) : cur.sample_size;
-  const target = targetTierForMedianViews(mv);
+  const rt = externalMetrics && Number.isFinite(Number(externalMetrics.recent_reactions_total))
+    ? Math.max(0, Math.floor(Number(externalMetrics.recent_reactions_total)))
+    : cur.recent_reactions_total;
+  const ra = externalMetrics && Number.isFinite(Number(externalMetrics.recent_avg_reactions))
+    ? Math.max(0, Math.round(Number(externalMetrics.recent_avg_reactions) * 100) / 100)
+    : cur.recent_avg_reactions;
+
+  const target = targetTierForMetrics(mv, rt, ra);
   const curIdx = CADENCE_TIER_ORDER.indexOf(cur.tier);
   const targetIdx = CADENCE_TIER_ORDER.indexOf(target);
 
@@ -302,6 +369,8 @@ export function applyMetricsToCadence(prevCadence, medianViews, sampleSize, nowK
     pending_hits: nextPendingHits,
     median_views: mv,
     sample_size: ss,
+    recent_reactions_total: rt,
+    recent_avg_reactions: ra,
     min_score_override: cur.min_score_override,
     updated_kst: nowKstStr || cur.updated_kst,
   };
@@ -331,12 +400,25 @@ function summarizePublishLog(publishLog, todayStr) {
   return { todayCount, todayOvernightCount, lastPublishTs, todayCategoryCounts, lastCategory };
 }
 
+export function summarizeShortsLog(shortsLog, todayStr) {
+  const log = Array.isArray(shortsLog) ? shortsLog : [];
+  let todayShortsCount = 0;
+  let lastShortsTs = 0;
+  for (const row of log) {
+    const ts = Number(row?.ts || 0);
+    if (ts > lastShortsTs) lastShortsTs = ts;
+    if (row?.kst_date === todayStr) todayShortsCount += 1;
+  }
+  return { todayShortsCount, lastShortsTs };
+}
+
 export function computeDailyPolicy(state, nowMs = Date.now()) {
   const kst = getKstInfo(nowMs);
   const todayStr = kst.dateTimeStr.slice(0, 10);
   const cadencePolicy = getCadencePolicy(state?.cadence);
   const dist = normalizeDistribution(state?.distribution);
   const stats = summarizePublishLog(state?.publish_log, todayStr);
+  const shortsStats = summarizeShortsLog(state?.shorts_log, todayStr);
   const generalList = Array.isArray(state?.general) ? state.general : [];
   const globalList = Array.isArray(state?.global) ? state.global : [];
   const eligibleGen = generalList.filter((x) => effectiveScore(x) >= cadencePolicy.minScore).length;
@@ -345,31 +427,22 @@ export function computeDailyPolicy(state, nowMs = Date.now()) {
   const reportedSupply = supply.kst_date === todayStr ? Number(supply.total_publishable || 0) : 0;
   const observedSupply = stats.todayCount + eligibleGen + eligibleGlob;
   const supplyCount = Math.max(reportedSupply, observedSupply);
-  const dailyCap = Math.max(DAILY_MIN_TARGET, Math.min(DAILY_MAX_CAP, supplyCount));
 
-  let minGapHours = 3.0;
-  let overnightCap = 1;
-  if (dailyCap >= 7) {
-    minGapHours = 1.5;
-    overnightCap = 2;
-  } else if (dailyCap === 6) {
-    minGapHours = 2.0;
-    overnightCap = 2;
-  } else if (dailyCap === 5) {
-    minGapHours = 2.5;
-    overnightCap = 1;
-  } else {
-    minGapHours = 3.0;
-    overnightCap = 1;
-  }
+  // Performance-first hard ceiling: supply NEVER overrides CADENCE_TIERS caps.
+  const dailyCap = cadencePolicy.dailyCap;
+  const minGapHours = cadencePolicy.minGapHours;
+  const overnightCap = cadencePolicy.overnightCap;
 
   return {
     ...cadencePolicy,
     dailyCap,
-    dailyMin: DAILY_MIN_TARGET,
+    dailyMin: 0,
     dailyMax: DAILY_MAX_CAP,
     minGapHours,
     overnightCap,
+    targetGeneral: cadencePolicy.targetGeneral,
+    targetGlobal: cadencePolicy.targetGlobal,
+    refillThreshold: cadencePolicy.refillThreshold,
     supplyCount,
     reportedSupply,
     observedSupply,
@@ -382,6 +455,8 @@ export function computeDailyPolicy(state, nowMs = Date.now()) {
     matureMinPosts: MATURE_MIN_POSTS,
     matureMinMedianViews: MATURE_MIN_MEDIAN_VIEWS,
     totalSampleSize: dist.total_sample_size,
+    shortsDailyCap: SHORTS_DAILY_CAP,
+    todayShortsCount: shortsStats.todayShortsCount,
   };
 }
 
@@ -404,6 +479,9 @@ function buildEffectivePolicyResponse(state, nowMs) {
     min_score: policy.minScore,
     min_score_override: policy.minScoreOverride,
     overnight_cap: policy.overnightCap,
+    target_general: policy.targetGeneral,
+    target_global: policy.targetGlobal,
+    refill_threshold: policy.refillThreshold,
     today_published: stats.todayCount,
     today_overnight_published: stats.todayOvernightCount,
     today_category_counts: policy.todayCategoryCounts,
@@ -411,6 +489,10 @@ function buildEffectivePolicyResponse(state, nowMs) {
     last_publish_ts: stats.lastPublishTs,
     median_views: cadence.median_views,
     sample_size: cadence.sample_size,
+    recent_reactions_total: cadence.recent_reactions_total,
+    recent_avg_reactions: cadence.recent_avg_reactions,
+    shorts_daily_cap: policy.shortsDailyCap,
+    today_shorts_count: policy.todayShortsCount,
     distribution_phase: policy.distributionPhase,
     priority_categories: policy.priorityCategories,
     top_priority_categories: policy.topPriorityCategories,
@@ -648,6 +730,8 @@ async function loadState(env) {
       distribution: defaultDistribution(),
       daily_supply: defaultDailySupply(),
       publish_log: [],
+      shorts_log: [],
+      shorts_dispatched: [],
       general: [],
       global: [],
       dispatched: [],
@@ -664,6 +748,8 @@ async function loadState(env) {
       distribution: defaultDistribution(),
       daily_supply: defaultDailySupply(),
       publish_log: [],
+      shorts_log: [],
+      shorts_dispatched: [],
       general: [],
       global: [],
       dispatched: [],
@@ -678,6 +764,8 @@ async function loadState(env) {
     distribution: normalizeDistribution(raw.distribution),
     daily_supply: normalizeDailySupply(raw.daily_supply),
     publish_log: Array.isArray(raw.publish_log) ? raw.publish_log : [],
+    shorts_log: Array.isArray(raw.shorts_log) ? raw.shorts_log : [],
+    shorts_dispatched: Array.isArray(raw.shorts_dispatched) ? raw.shorts_dispatched : [],
     general: Array.isArray(raw.general) ? raw.general : [],
     global: Array.isArray(raw.global) ? raw.global : [],
     dispatched: Array.isArray(raw.dispatched) ? raw.dispatched : [],
@@ -695,10 +783,12 @@ async function saveState(env, state) {
     distribution: normalizeDistribution(state.distribution),
     daily_supply: normalizeDailySupply(state.daily_supply),
     publish_log: (Array.isArray(state.publish_log) ? state.publish_log : []).slice(-30),
-    general: state.general.slice(-30),
-    global: state.global.slice(-30),
-    dispatched: state.dispatched.slice(-150),
-    manual_requests: (state.manual_requests || []).slice(-20),
+    shorts_log: (Array.isArray(state.shorts_log) ? state.shorts_log : []).slice(-30),
+    shorts_dispatched: (Array.isArray(state.shorts_dispatched) ? state.shorts_dispatched : []).slice(-150),
+    general: (Array.isArray(state.general) ? state.general : []).slice(-30),
+    global: (Array.isArray(state.global) ? state.global : []).slice(-30),
+    dispatched: (Array.isArray(state.dispatched) ? state.dispatched : []).slice(-150),
+    manual_requests: (Array.isArray(state.manual_requests) ? state.manual_requests : []).slice(-20),
   };
   await env.QUEUE_KV.put(STATE_KEY, JSON.stringify(trimmed));
 }
@@ -755,6 +845,104 @@ async function triggerGithubPublish(env, draftId, userNote = "") {
   });
 }
 
+async function triggerGithubRenderShorts(env, draftId, { uploadYoutube = true, privacy = "private" } = {}) {
+  const repo = env.GH_REPO || "bymerc/issue-balance-bot";
+  const safePrivacy = ["private", "unlisted", "public"].includes(privacy) ? privacy : "private";
+  return fetch(`https://api.github.com/repos/${repo}/dispatches`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${env.GH_PAT}`,
+      Accept: "application/vnd.github+json",
+      "Content-Type": "application/json",
+      "User-Agent": "issue-balance-telegram-webhook",
+      "X-GitHub-Api-Version": "2022-11-28",
+    },
+    body: JSON.stringify({
+      event_type: "render_shorts",
+      client_payload: {
+        draft_id: draftId,
+        draft_path: `drafts/archive/${draftId}.json`,
+        upload_youtube: Boolean(uploadYoutube),
+        privacy: safePrivacy,
+      },
+    }),
+  });
+}
+
+export async function dispatchShortsRequest(
+  env,
+  state,
+  draftId,
+  { chatId = "", nowMs = Date.now(), force = false, uploadYoutube = true, privacy = "private", title = "" } = {},
+) {
+  const cleanId = String(draftId || "").trim();
+  if (!cleanId || !/^[A-Za-z0-9_-]{1,50}$/.test(cleanId)) {
+    return { ok: false, reason: "invalid_draft_id" };
+  }
+  const kst = getKstInfo(nowMs);
+  const todayStr = kst.dateTimeStr.slice(0, 10);
+  const { todayShortsCount } = summarizeShortsLog(state.shorts_log, todayStr);
+  const dispatched = Array.isArray(state.shorts_dispatched) ? state.shorts_dispatched : [];
+
+  if (!force && dispatched.includes(cleanId)) {
+    return { ok: false, reason: "already_dispatched", draft_id: cleanId, today_shorts_count: todayShortsCount };
+  }
+  if (!force && todayShortsCount >= SHORTS_DAILY_CAP) {
+    return {
+      ok: false,
+      reason: "shorts_daily_cap_reached",
+      shorts_daily_cap: SHORTS_DAILY_CAP,
+      today_shorts_count: todayShortsCount,
+    };
+  }
+
+  state.shorts_dispatched = [...dispatched.filter((id) => id !== cleanId), cleanId];
+  await saveState(env, state);
+
+  const ghRes = await triggerGithubRenderShorts(env, cleanId, { uploadYoutube, privacy });
+  if (!ghRes.ok) {
+    state.shorts_dispatched = state.shorts_dispatched.filter((id) => id !== cleanId);
+    await saveState(env, state);
+    const errText = (await ghRes.text().catch(() => "")).slice(0, 250);
+    if (chatId && env.TELEGRAM_BOT_TOKEN) {
+      await tgApi(env, "sendMessage", {
+        chat_id: chatId,
+        text: `⚠️ 쇼츠 워크플로 호출 실패 (HTTP ${ghRes.status})\n초안: ${cleanId}\n${errText}`,
+      }).catch(() => {});
+    }
+    return { ok: false, reason: "github_dispatch_failed", status: ghRes.status, error: errText };
+  }
+
+  state.shorts_log = Array.isArray(state.shorts_log) ? state.shorts_log : [];
+  state.shorts_log.push({
+    ts: nowMs,
+    kst_date: todayStr,
+    draft_id: cleanId,
+    title: String(title || ""),
+  });
+  await saveState(env, state);
+
+  const modeLabel = uploadYoutube ? `${privacy} 자동 업로드` : "MP4 아티팩트만";
+  if (chatId && env.TELEGRAM_BOT_TOKEN) {
+    await tgApi(env, "sendMessage", {
+      chat_id: chatId,
+      text:
+        `🎬 YouTube Shorts v3 제작 시작! (${todayShortsCount + 1}/${SHORTS_DAILY_CAP})\n` +
+        `• 초안: ${title || cleanId}\n` +
+        `• 모드: ${modeLabel}\n` +
+        `완료되면 YouTube Studio 검수 링크를 보내드립니다.`,
+    }).catch(() => {});
+  }
+  return {
+    ok: true,
+    draft_id: cleanId,
+    upload_youtube: Boolean(uploadYoutube),
+    privacy,
+    today_shorts_count: todayShortsCount + 1,
+    shorts_daily_cap: SHORTS_DAILY_CAP,
+  };
+}
+
 async function triggerGithubManualTopic(env, topic) {
   const repo = env.GH_REPO || "bymerc/issue-balance-bot";
   return fetch(`https://api.github.com/repos/${repo}/actions/workflows/daily_vs_news.yml/dispatches`, {
@@ -804,7 +992,7 @@ function formatQueueMessage(state, hhmm, nowMs = Date.now()) {
   const stats = summarizePublishLog(state.publish_log, todayStr);
   const statusLine = state.paused
     ? "⏸ 상태: 일시정지 (자동 발행 멈춤)"
-    : `▶️ 상태: 당일 공급 기반 4~8건 균등 발행 (${policy.label})`;
+    : `▶️ 상태: 유입 성과 우선 동적 발행 (${policy.label})`;
   const tierLabel = { major: "대형", mid: "중형", buzz: "화제" };
   const genLines = state.general.length
     ? state.general
@@ -841,22 +1029,23 @@ function formatQueueMessage(state, hhmm, nowMs = Date.now()) {
       : `초기 노출확대 (졸업: 표본 ${policy.totalSampleSize}/${policy.matureMinPosts} · 중앙값 ${cadence.median_views}/${policy.matureMinMedianViews}뷰)`;
   const priorityLine = policy.priorityCategories.map((c, idx) => `${idx + 1}.${c}`).join(" · ");
   const refreshSuffix = policy.priorityLockedUntilKst ? ` (다음 갱신: ${policy.priorityLockedUntilKst.slice(0, 10)})` : "";
-  const overnightLabel = policy.overnightCap > 0 ? `ON (최대 ${policy.overnightCap}건)` : "OFF (주간 폴백)";
+  const overnightLabel = policy.overnightCap > 0 ? `ON (최대 ${policy.overnightCap}건)` : "OFF (주간 정예만)";
   const overrideSuffix = policy.minScoreOverride !== null ? " [수동]" : " [자동]";
   return (
     `📋 이슈밸 예약 큐 현황\n` +
     `${statusLine}\n` +
     `🎯 배분 모드: ${phaseLabel}\n` +
     `🏆 우선순위: ${priorityLine}${refreshSuffix}\n` +
-    `📈 최근 중앙값 조회수: ${cadence.median_views}뷰 (표본 ${cadence.sample_size}건)\n` +
-    `🚦 오늘 발행: ${stats.todayCount}/${policy.dailyCap}건 (공급 ${policy.supplyCount}건 · 간격 ${policy.minGapHours}h · 컷오프 ${policy.minScore}점${overrideSuffix})\n` +
+    `📈 최근 7건: 중앙값 ${cadence.median_views}뷰 · 외부반응 ${cadence.recent_reactions_total}건 (평균 ${cadence.recent_avg_reactions})\n` +
+    `🚦 오늘 발행: ${stats.todayCount}/${policy.dailyCap}건 (간격 ${policy.minGapHours}h · 컷오프 ${policy.minScore}점${overrideSuffix})\n` +
+    `🎬 오늘 쇼츠: ${policy.todayShortsCount}/${policy.shortsDailyCap}편\n` +
     `🗂 오늘 카테고리: ${catSummary}\n` +
     `🌙 새벽 글로벌: ${overnightLabel}\n` +
     `⏰ 다음 슬롯: ${findNextSlot(hhmm, state.start_after_ms, nowMs, state)}\n\n` +
-    `📌 일과 일반 큐 (${state.general.length}/6)\n${genLines}\n\n` +
-    `🌍 글로벌 큐 (${state.global.length}/2)\n${globLines}` +
+    `📌 일과 일반 큐 (${state.general.length}/${policy.targetGeneral})\n${genLines}\n\n` +
+    `🌍 글로벌 큐 (${state.global.length}/${policy.targetGlobal})\n${globLines}` +
     `${manualSection}\n\n` +
-    `명령어: /큐 · /일시정지 · /재개 · /컷오프 <점수|자동> · /주제 <키워드>`
+    `명령어: /큐 · /쇼츠 · /일시정지 · /재개 · /컷오프 <점수|자동> · /주제 <키워드>`
   );
 }
 
@@ -1017,22 +1206,69 @@ async function handleTextCommand(env, msg, allowedId, nowMs) {
     return;
   }
 
+  if (cmd === "/쇼츠" || cmd === "/shorts") {
+    const state = await loadState(env);
+    let force = false;
+    let targetId = arg;
+    if (targetId.startsWith("강제 ") || targetId.toLowerCase().startsWith("force ")) {
+      force = true;
+      targetId = targetId.split(/\s+/).slice(1).join(" ").trim();
+    }
+    if (!targetId || targetId === "최신" || targetId.toLowerCase() === "latest") {
+      const log = Array.isArray(state.publish_log) ? state.publish_log : [];
+      const latest = [...log].reverse().find((row) => row?.draft_id);
+      if (!latest?.draft_id) {
+        await tgApi(env, "sendMessage", {
+          chat_id: chatId,
+          text: "ℹ️ 최근 발행된 초안 ID를 찾지 못했습니다. `/쇼츠 <draft_id>`로 지정해 주세요.",
+        });
+        return;
+      }
+      targetId = String(latest.draft_id);
+    }
+    const res = await dispatchShortsRequest(env, state, targetId, {
+      chatId,
+      nowMs,
+      force,
+      uploadYoutube: true,
+      privacy: "private",
+    });
+    if (!res.ok && res.reason === "already_dispatched") {
+      await tgApi(env, "sendMessage", {
+        chat_id: chatId,
+        text: `ℹ️ 초안(${targetId})은 이미 쇼츠 제작 요청되었습니다. 다시 만들려면: /쇼츠 강제 ${targetId}`,
+      });
+    } else if (!res.ok && res.reason === "shorts_daily_cap_reached") {
+      await tgApi(env, "sendMessage", {
+        chat_id: chatId,
+        text: `⏸ 오늘 쇼츠 제작 상한(${res.shorts_daily_cap}편)에 도달했습니다. 강제 실행: /쇼츠 강제 ${targetId}`,
+      });
+    } else if (!res.ok && res.reason === "invalid_draft_id") {
+      await tgApi(env, "sendMessage", {
+        chat_id: chatId,
+        text: "사용법: /쇼츠 최신  또는  /쇼츠 <draft_id>  (재실행: /쇼츠 강제 <draft_id>)",
+      });
+    }
+    return;
+  }
+
   if (cmd === "/도움" || cmd === "/help") {
     await tgApi(env, "sendMessage", {
       chat_id: chatId,
       text:
         "🤖 이슈밸 리모컨 명령어\n" +
-        "• /큐 : 예약 대기 목록 · 조회수 구간 · 다음 슬롯 확인\n" +
+        "• /큐 : 예약 대기 목록 · 조회수/반응 구간 · 다음 슬롯 확인\n" +
+        "• /쇼츠 [최신|draft_id] : YouTube Shorts v3 제작·비공개 업로드 (일 2편 상한)\n" +
         "• /컷오프 <점수|자동> : 발행 최소 품질 점수 조정\n" +
         "• /일시정지 : 정시 자동 발행 일시중지\n" +
         "• /재개 : 정시 자동 발행 재개\n" +
         "• /주제 <키워드> : 특정 이슈 초안 즉시 생성\n" +
         "• 미리보기 메시지에 답장 : 본인 한 줄 코멘트를 캡션 첫 줄에 추가 ('삭제'로 제거)\n\n" +
-        "당일 공급 기반 일 4~8건 · 2단계 카테고리 배분 (7일 자동 갱신)\n" +
-        "• 1단계(초기 노출확대): 우선 카테고리(1·2위) 집중 · 단일 분야 50% 상한\n" +
-        "• 2단계(표본 20건+ & 중앙값 100뷰+ 2회 연속 확정): 4분야 최소 1건 균등 + 인기 부스트\n" +
-        "• 공급 ≤4건: 3h/새벽1 · 5건: 2.5h/새벽1 · 6건: 2h/새벽2 · 7~8건: 1.5h/새벽2\n" +
-        "• 조회수 연동 컷오프: Cold 56 · Warm 54 · Traction 52 · Scale 50",
+        "유입 성과 우선 동적 발행 (공급량은 상한 초과 불가)\n" +
+        "• Cold (<100뷰): 일 2건 · 5h · 60점 · 새벽 OFF\n" +
+        "• Warm (100뷰+): 일 4건 · 3.5h · 57점 · 새벽 OFF\n" +
+        "• Traction (500뷰+ & 외부반응 1+): 일 6건 · 2.5h · 54점 · 새벽 1\n" +
+        "• Scale (2,000뷰+ & 평균 반응 1+): 일 8건 · 2h · 52점 · 새벽 2",
     });
   }
 }
@@ -1242,7 +1478,8 @@ export default {
       url.pathname === "/queue/config" ||
       url.pathname === "/queue/metrics" ||
       url.pathname === "/queue/supply" ||
-      url.pathname === "/queue/manage"
+      url.pathname === "/queue/manage" ||
+      url.pathname === "/queue/shorts-trigger"
     ) {
       const adminSecret = request.headers.get("X-Admin-Secret") || "";
       if (!env.TELEGRAM_WEBHOOK_SECRET || !timingSafeEqual(adminSecret, env.TELEGRAM_WEBHOOK_SECRET)) {
@@ -1314,7 +1551,9 @@ export default {
           for (const cat of CATEGORIES) {
             if (Object.prototype.hasOwnProperty.call(body.per_category, cat)) {
               const v = Number(body.per_category[cat]);
-              if (Number.isFinite(v)) supply.per_category[cat] = Math.max(0, Math.floor(v));
+              if (Number.isFinite(v) && (queueType === "general" || v > 0)) {
+                supply.per_category[cat] = Math.max(0, Math.floor(v));
+              }
             }
           }
         }
@@ -1346,6 +1585,10 @@ export default {
           body?.median_views,
           body?.sample_size,
           updatedKst,
+          {
+            recent_reactions_total: body?.recent_reactions_total,
+            recent_avg_reactions: body?.recent_avg_reactions,
+          },
         );
         const distRes = applyMetricsToDistribution(
           state.distribution,
@@ -1382,6 +1625,29 @@ export default {
           }),
           { headers: { "Content-Type": "application/json" } },
         );
+      }
+
+      if (request.method === "POST" && url.pathname === "/queue/shorts-trigger") {
+        let body;
+        try {
+          body = await request.json();
+        } catch {
+          return new Response("Bad Request", { status: 400 });
+        }
+        const state = await loadState(env);
+        const draftId = String(body?.draft_id || "").trim();
+        const res = await dispatchShortsRequest(env, state, draftId, {
+          chatId: String(env.ALLOWED_USER_ID || "").trim(),
+          nowMs,
+          force: Boolean(body?.force),
+          uploadYoutube: body?.upload_youtube !== false,
+          privacy: String(body?.privacy || "private"),
+          title: String(body?.title || ""),
+        });
+        return new Response(JSON.stringify(res), {
+          status: res.ok ? 200 : 409,
+          headers: { "Content-Type": "application/json" },
+        });
       }
 
       if (request.method === "POST" && url.pathname === "/queue/manage") {
@@ -1653,6 +1919,40 @@ export default {
     const [, action, draftId] = match;
     const chatId = cb.message?.chat?.id ?? allowedId;
     const messageId = cb.message?.message_id;
+
+    if (action === "shorts") {
+      const state = await loadState(env);
+      const res = await dispatchShortsRequest(env, state, draftId, {
+        chatId,
+        nowMs,
+        force: false,
+        uploadYoutube: true,
+        privacy: "private",
+      });
+      await clearButtons(env, chatId, messageId);
+      if (res.ok) {
+        await tgApi(env, "answerCallbackQuery", {
+          callback_query_id: cb.id,
+          text: "쇼츠 제작·비공개 업로드를 시작합니다!",
+        });
+      } else if (res.reason === "already_dispatched") {
+        await tgApi(env, "answerCallbackQuery", {
+          callback_query_id: cb.id,
+          text: "이미 쇼츠 제작 요청된 초안입니다.",
+        });
+      } else if (res.reason === "shorts_daily_cap_reached") {
+        await tgApi(env, "answerCallbackQuery", {
+          callback_query_id: cb.id,
+          text: `오늘 쇼츠 상한(${SHORTS_DAILY_CAP}편)에 도달했습니다.`,
+        });
+      } else {
+        await tgApi(env, "answerCallbackQuery", {
+          callback_query_id: cb.id,
+          text: "쇼츠 요청 실패 — 알림을 확인하세요.",
+        });
+      }
+      return new Response("ok", { status: 200 });
+    }
 
     if (action === "cancel" || action === "reject") {
       const state = await loadState(env);

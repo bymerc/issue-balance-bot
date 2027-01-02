@@ -12,8 +12,9 @@ from typing import Any
 
 import requests
 
+from channels.base import DraftContext, record_channel_result
+from channels.threads_adapter import ThreadsAdapter
 from telegram_bot import send_error_alert, send_text
-from threads_api import build_slide_alt_texts, publish_carousel, publish_poll_reply
 
 KST = timezone(timedelta(hours=9))
 ROOT = Path(__file__).resolve().parent.parent
@@ -76,28 +77,13 @@ def main() -> None:
             return
 
         vs_json = meta.get("vs_json") or {}
-        base_caption = str(meta.get("caption") or "").strip()
         user_note = os.getenv("USER_NOTE", "").strip()
-        final_caption = f"{user_note}\n\n{base_caption}".strip()[:490] if user_note else base_caption
-        _wait_for_pages_urls(meta["image_urls"], timeout_sec=120)
-        pub_res = publish_carousel(
-            image_urls=meta["image_urls"],
-            caption=final_caption,
-            topic_tag=meta.get("topic_tag", "시사이슈"),
-            alt_texts=build_slide_alt_texts(vs_json),
-        )
-        post_id = pub_res.get("id", "")
-
-        poll_reply_id = ""
-        if post_id:
-            try:
-                poll_q = str(vs_json.get("pollQuestion") or f"{title}, 어느 쪽에 더 가까우신가요?").strip()
-                opt_a = str(vs_json.get("pollOptionA") or "찬성 측 입장에 공감").strip()[:25]
-                opt_b = str(vs_json.get("pollOptionB") or "반대 측 입장에 공감").strip()[:25]
-                poll_res = publish_poll_reply(post_id, poll_q, opt_a, opt_b)
-                poll_reply_id = str(poll_res.get("id") or "")
-            except Exception as poll_exc:
-                print(f"[Warn] Poll reply skipped for {post_id}: {poll_exc}")
+        ctx = DraftContext.from_meta(meta, user_note=user_note)
+        final_caption = f"{user_note}\n\n{ctx.caption}".strip()[:490] if user_note else ctx.caption
+        _wait_for_pages_urls(ctx.image_urls, timeout_sec=120)
+        ch_result = ThreadsAdapter().publish(ctx, attach_poll=True)
+        post_id = ch_result.external_id
+        poll_reply_id = ch_result.reply_id
 
         now_kst = datetime.now(KST)
         entry = {
@@ -110,34 +96,38 @@ def main() -> None:
             entry["poll_reply_id"] = poll_reply_id
         if resolved_id:
             entry["draft_id"] = resolved_id
-        category = meta.get("category") or meta.get("vs_json", {}).get("category", "")
-        issue_cluster = meta.get("issue_cluster") or meta.get("vs_json", {}).get("issueCluster", "")
+        category = ctx.category
+        issue_cluster = ctx.issue_cluster
         if category:
             entry["category"] = category
         if issue_cluster:
             entry["issue_cluster"] = issue_cluster
-        topic_tag = meta.get("topic_tag") or meta.get("vs_json", {}).get("threadsTopicTag", "")
-        if topic_tag:
-            entry["topic_tag"] = topic_tag
-        raw_tier = str(meta.get("tier") or meta.get("vs_json", {}).get("tier") or "").strip().lower()
-        track = meta.get("track") or meta.get("vs_json", {}).get("track", "core")
-        resolved_tier = raw_tier if raw_tier in ("major", "mid", "buzz") else ("buzz" if track == "buzz" else "major")
-        entry["tier"] = resolved_tier
-        entry["track"] = "buzz" if resolved_tier == "buzz" else "core"
-        if meta.get("priority_score") is not None:
-            entry["priority_score"] = round(float(meta["priority_score"]), 1)
-        caption_style = meta.get("caption_style") or meta.get("vs_json", {}).get("captionStyle", "")
-        if caption_style:
-            entry["caption_style"] = caption_style
+        if ctx.topic_tag:
+            entry["topic_tag"] = ctx.topic_tag
+        entry["tier"] = ctx.tier
+        entry["track"] = ctx.track
+        if ctx.priority_score is not None:
+            entry["priority_score"] = ctx.priority_score
+        if ctx.caption_style:
+            entry["caption_style"] = ctx.caption_style
         if final_caption:
             entry["caption"] = final_caption[:360]
+        record_channel_result(entry, ch_result)
         hist["posted"].append(entry)
         hist_path.write_text(json.dumps(hist, ensure_ascii=False, indent=2), encoding="utf-8")
 
+        shorts_kb = None
+        if resolved_id and DRAFT_ID_RE.match(resolved_id):
+            shorts_kb = {
+                "inline_keyboard": [[
+                    {"text": "🎬 쇼츠 제작 (비공개 업로드)", "callback_data": f"shorts:{resolved_id}"},
+                ]]
+            }
         send_text(
             f"✅ 스레드 발행 완료!\n"
             f"제목: {title}\n"
-            f"확인: https://www.threads.com/@issue.balance"
+            f"확인: https://www.threads.com/@issue.balance",
+            reply_markup=shorts_kb,
         )
     except Exception as exc:
         send_error_alert("publish_draft", exc)

@@ -14,6 +14,7 @@ from typing import Any
 import requests
 
 from collect_news import collect_articles_with_pool, load_posted_history, load_recent_archive_drafts
+from git_sync import git_commit_and_push
 from render_cards import render_three_slides
 from render_incoming import _enqueue_worker_batch
 from summarize_2pass import generate_vs_news_json
@@ -29,7 +30,7 @@ from threads_api import build_slide_alt_texts, publish_carousel, publish_poll_re
 KST = timezone(timedelta(hours=9))
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_WORKER_URL = "https://issue-balance-telegram-webhook.bymerc-issue-balance.workers.dev"
-DEFAULT_MIN_PUBLISH_SCORE = 56.0
+DEFAULT_MIN_PUBLISH_SCORE = 60.0
 
 
 def _fetch_worker_status() -> dict[str, Any]:
@@ -57,18 +58,11 @@ def _build_ascii_draft_id(title: str) -> str:
 
 
 def _git_push_media(commit_msg: str) -> None:
-    subprocess.run(["git", "config", "user.name", "issue-balance-bot"], cwd=ROOT, check=True)
-    subprocess.run(["git", "config", "user.email", "bot@issue-balance.local"], cwd=ROOT, check=True)
-    subprocess.run(
-        ["git", "add", "docs/media", "drafts/latest", "drafts/archive", "data/posted_history.json"],
-        cwd=ROOT,
-        check=True,
+    git_commit_and_push(
+        root=ROOT,
+        paths=["docs/media", "drafts/latest", "drafts/archive", "data/posted_history.json"],
+        message=commit_msg,
     )
-    diff = subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=ROOT)
-    if diff.returncode != 0:
-        subprocess.run(["git", "commit", "-m", commit_msg], cwd=ROOT, check=True)
-        subprocess.run(["git", "pull", "--rebase", "--autostash"], cwd=ROOT, check=False)
-        subprocess.run(["git", "push"], cwd=ROOT, check=True)
 
 
 def _wait_for_pages_urls(urls: list[str], timeout_sec: int = 120) -> None:

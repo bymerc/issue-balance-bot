@@ -23,7 +23,4 @@ jobs:
         run: python scripts/publish_latest.py
       - name: Save History
         run: |
-          git config user.name "issue-balance-bot"
-          git config user.email "bot@issue-balance.local"
-          git add data/posted_history.json
-          git diff --cached --quiet || (git commit -m "history: manual publish" && git push)
+          python scripts/git_sync.py --paths data/posted_history.json --message "history: manual publish"

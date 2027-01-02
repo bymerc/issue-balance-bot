@@ -34,6 +34,7 @@ from collect_news import (  # noqa: E402
     load_posted_history,
     load_recent_archive_drafts,
 )
+from git_sync import git_commit_and_push  # noqa: E402
 from insights_learner import check_and_notify_new_replies, update_performance_weights  # noqa: E402
 from issue_selector import (  # noqa: E402
     detect_internal_duplications,
@@ -42,15 +43,17 @@ from issue_selector import (  # noqa: E402
     route_active_topic_tag,
     validate_card_field_lengths,
     validate_category_fit,
+    validate_poll_fields,
     validate_threads_caption,
     validate_title_variety,
 )
 
 KST = timezone(timedelta(hours=9))
 DEFAULT_WORKER_URL = "https://issue-balance-telegram-webhook.bymerc-issue-balance.workers.dev"
-TARGET_GENERAL = 6
-TARGET_GLOBAL = 2
-DEFAULT_MIN_PUBLISH_SCORE = 56.0
+DEFAULT_TARGET_GENERAL = 3
+DEFAULT_TARGET_GLOBAL = 0
+DEFAULT_REFILL_THRESHOLD = 1
+DEFAULT_MIN_PUBLISH_SCORE = 60.0
 
 CATEGORY_TO_TAG = {
     "정치": "시사이슈",
@@ -121,8 +124,12 @@ def fetch_queue_status() -> dict[str, Any]:
     manual_reqs = data.get("manual_requests") or []
     eff_policy = data.get("effective_policy") or {}
     min_publish_score = float(eff_policy.get("min_score", DEFAULT_MIN_PUBLISH_SCORE))
-    overnight_cap = int(eff_policy.get("overnight_cap", 1))
-    daily_cap = int(eff_policy.get("daily_cap", 4))
+    overnight_cap = int(eff_policy.get("overnight_cap", 0))
+    daily_cap = int(eff_policy.get("daily_cap", 2))
+    target_general = int(eff_policy.get("target_general", DEFAULT_TARGET_GENERAL))
+    target_global = int(eff_policy.get("target_global", DEFAULT_TARGET_GLOBAL))
+    refill_threshold = int(eff_policy.get("refill_threshold", DEFAULT_REFILL_THRESHOLD))
+    cadence_tier = str(eff_policy.get("tier") or (data.get("cadence") or {}).get("tier") or "cold")
 
     raw_today_cats = eff_policy.get("today_category_counts") or {}
     today_category_counts = {c: int(raw_today_cats.get(c, 0) or 0) for c in CATEGORIES}
@@ -142,9 +149,13 @@ def fetch_queue_status() -> dict[str, Any]:
     data["manual_count"] = len(manual_reqs)
     data["effective_general_count"] = eff_gen
     data["effective_global_count"] = eff_glob
+    data["cadence_tier"] = cadence_tier
     data["min_publish_score"] = min_publish_score
     data["overnight_cap"] = overnight_cap
     data["daily_cap"] = daily_cap
+    data["target_general"] = target_general
+    data["target_global"] = target_global
+    data["refill_threshold"] = refill_threshold
     data["today_category_counts"] = today_category_counts
     data["queued_category_counts"] = queued_category_counts
     data["combined_category_counts"] = combined_category_counts
@@ -152,12 +163,11 @@ def fetch_queue_status() -> dict[str, Any]:
     data["distribution_phase"] = str(eff_policy.get("distribution_phase") or "growth")
     data["priority_categories"] = list(eff_policy.get("priority_categories") or list(CATEGORIES))
     data["top_priority_categories"] = list(eff_policy.get("top_priority_categories") or data["priority_categories"][:2])
-    data["need_general"] = max(0, TARGET_GENERAL - eff_gen)
-    data["need_global"] = max(0, TARGET_GLOBAL - eff_glob)
-    # Refill to keep 4–8/day capacity stocked across all 4 categories
-    data["should_refill"] = (len(manual_reqs) > 0) or (
-        (not data.get("paused", False)) and (eff_gen <= 3 or eff_glob == 0)
-    )
+    data["need_general"] = max(0, target_general - eff_gen)
+    data["need_global"] = max(0, target_global - eff_glob)
+    # Performance-first refill: only wake Pro agent when tier buffer drops below threshold
+    auto_need = (eff_gen <= refill_threshold) or (target_global > 0 and eff_glob == 0)
+    data["should_refill"] = (len(manual_reqs) > 0) or ((not data.get("paused", False)) and auto_need)
     return data
 
 
@@ -499,6 +509,13 @@ def cmd_validate_and_push(args: argparse.Namespace) -> None:
     if not args.skip_caption_check:
         cap_issues = validate_threads_caption(data.get("threadsCaption", ""), recent_captions=recent_captions)
         cap_issues.extend(validate_title_variety(data.get("s1Title", ""), recent_titles=recent_titles))
+        cap_issues.extend(
+            validate_poll_fields(
+                data.get("pollQuestion", ""),
+                data.get("pollOptionA", ""),
+                data.get("pollOptionB", ""),
+            )
+        )
         if cap_issues:
             print("CAPTION_POLICY_REJECTED:", file=sys.stderr)
             for ci in cap_issues:
@@ -559,10 +576,11 @@ def cmd_validate_and_push(args: argparse.Namespace) -> None:
     inc_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
     if not args.no_push:
-        subprocess.run(["git", "add", str(inc_path.relative_to(ROOT))], cwd=ROOT, check=True)
-        subprocess.run(["git", "commit", "-m", f"incoming: {draft_id} ({data['queueType']})"], cwd=ROOT, check=True)
-        subprocess.run(["git", "pull", "--rebase", "--autostash", "origin", "main"], cwd=ROOT, check=True)
-        subprocess.run(["git", "push", "origin", "main"], cwd=ROOT, check=True)
+        git_commit_and_push(
+            root=ROOT,
+            paths=[str(inc_path.relative_to(ROOT))],
+            message=f"incoming: {draft_id} ({data['queueType']})",
+        )
 
     print(json.dumps({"ok": True, "draft_id": draft_id, "queue_type": data["queueType"], "title": data["s1Title"]}, ensure_ascii=False))
 
@@ -665,12 +683,11 @@ def cmd_prune_backed_up_media(args: argparse.Namespace) -> None:
             removed.append(did)
 
     if removed and not args.no_push:
-        subprocess.run(["git", "add", "-A", "docs/media"], cwd=ROOT, check=True)
-        diff = subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=ROOT)
-        if diff.returncode != 0:
-            subprocess.run(["git", "commit", "-m", f"chore: prune Drive-archived media ({len(removed)} drafts)"], cwd=ROOT, check=True)
-            subprocess.run(["git", "pull", "--rebase", "--autostash", "origin", "main"], cwd=ROOT, check=True)
-            subprocess.run(["git", "push", "origin", "main"], cwd=ROOT, check=True)
+        git_commit_and_push(
+            root=ROOT,
+            paths=["docs/media"],
+            message=f"chore: prune Drive-archived media ({len(removed)} drafts)",
+        )
 
     print(json.dumps({"ok": True, "removed_count": len(removed), "removed": removed}, ensure_ascii=False))
 

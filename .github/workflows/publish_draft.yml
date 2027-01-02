@@ -38,9 +38,6 @@ jobs:
         run: python scripts/publish_draft.py
       - name: Save History
         run: |
-          git config user.name "issue-balance-bot"
-          git config user.email "bot@issue-balance.local"
-          git add data/posted_history.json
-          git diff --cached --quiet || (git commit -m "published: ${DRAFT_ID:-latest}" && git pull --rebase --autostash && git push)
+          python scripts/git_sync.py --paths data/posted_history.json --message "published: ${DRAFT_ID:-latest}"
         env:
           DRAFT_ID: ${{ github.event.client_payload.draft_id || github.event.inputs.draft_id || '' }}

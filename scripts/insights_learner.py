@@ -27,6 +27,7 @@ SPINOFF_PREFIX_RE = re.compile(r"^\[(?:이슈밸\s*)?번외")
 CATEGORIES = ("정치", "경제·부동산", "사회·교육·노동", "IT·생활·국제")
 DEFAULT_GROWTH_PRIORITY = ["IT·생활·국제", "경제·부동산", "사회·교육·노동", "정치"]
 PRIORITY_WINDOW_DAYS = 7
+GROWTH_PRIORITY_WINDOW_DAYS = 3
 MATURE_MIN_POSTS = 20
 MATURE_MIN_MEDIAN_VIEWS = 100.0
 
@@ -50,6 +51,8 @@ def _empty_weights() -> dict[str, Any]:
         "total_sample_size": 0,
         "median_views": 0.0,
         "views_sample_size": 0,
+        "recent_reactions_total": 0,
+        "recent_avg_reactions": 0.0,
         "baseline_engagement": 0.0,
         "priority_window_days": PRIORITY_WINDOW_DAYS,
         "priority_categories": list(DEFAULT_GROWTH_PRIORITY),
@@ -76,6 +79,22 @@ def compute_median_views(eligible: list[dict[str, Any]], window: int = 7) -> tup
     else:
         med = (vals[n // 2 - 1] + vals[n // 2]) / 2.0
     return round(med, 1), n
+
+
+def compute_recent_external_reactions(eligible: list[dict[str, Any]], window: int = 7) -> tuple[int, float]:
+    """Sum external reactions (likes + real_replies + reposts + quotes) over the latest `window` posts."""
+    if not eligible:
+        return 0, 0.0
+    ordered = sorted(eligible, key=lambda e: float(e.get("age_hours", 999999.0)))
+    recent = ordered[:window]
+    total = sum(
+        int(float(e.get("likes", 0) or 0))
+        + int(float(e.get("replies", 0) or 0))
+        + int(float(e.get("reposts", 0) or 0))
+        + int(float(e.get("quotes", 0) or 0))
+        for e in recent
+    )
+    return int(total), round(total / len(recent), 2)
 
 
 def _fetch_external_replies(pid: str, own_username: str, token: str) -> tuple[bool, list[dict[str, Any]]]:
@@ -161,10 +180,12 @@ def sync_cadence_to_worker(
     total_sample_size: int | None = None,
     priority_categories: list[str] | None = None,
     category_weights: dict[str, float] | None = None,
-    period_days: int = PRIORITY_WINDOW_DAYS,
+    period_days: int = GROWTH_PRIORITY_WINDOW_DAYS,
     force_refresh: bool = False,
+    recent_reactions_total: int = 0,
+    recent_avg_reactions: float = 0.0,
 ) -> dict[str, Any] | None:
-    """Push latest median_views & priority category ranking to Cloudflare Worker /queue/metrics."""
+    """Push latest median_views, external reactions & priority ranking to Cloudflare Worker /queue/metrics."""
     env = _load_dotenv()
     secret = (os.getenv("TELEGRAM_WEBHOOK_SECRET") or env.get("TELEGRAM_WEBHOOK_SECRET") or "").strip()
     if not secret:
@@ -175,6 +196,8 @@ def sync_cadence_to_worker(
         "median_views": float(median_views),
         "sample_size": int(sample_size),
         "total_sample_size": int(sample_size if total_sample_size is None else total_sample_size),
+        "recent_reactions_total": int(max(0, recent_reactions_total)),
+        "recent_avg_reactions": float(max(0.0, recent_avg_reactions)),
         "updated_kst": updated_kst,
         "period_days": int(period_days),
         "force_refresh": bool(force_refresh),
@@ -499,8 +522,11 @@ def update_performance_weights(
 
     sample_size = len(eligible)
     median_views, views_sample_size = compute_median_views(eligible, window=7)
+    recent_reactions_total, recent_avg_reactions = compute_recent_external_reactions(eligible, window=7)
     baseline = round(sum(e["engagement"] for e in eligible) / sample_size, 2) if sample_size else 0.0
 
+    is_mature = sample_size >= MATURE_MIN_POSTS and median_views >= MATURE_MIN_MEDIAN_VIEWS
+    target_lock_days = PRIORITY_WINDOW_DAYS if is_mature else GROWTH_PRIORITY_WINDOW_DAYS
     priority_cats, cat_w, category_stats, priority_window_days, _win_base = compute_priority_categories(
         eligible,
         window_days=PRIORITY_WINDOW_DAYS,
@@ -528,8 +554,11 @@ def update_performance_weights(
         "total_sample_size": sample_size,
         "median_views": median_views,
         "views_sample_size": views_sample_size,
+        "recent_reactions_total": recent_reactions_total,
+        "recent_avg_reactions": recent_avg_reactions,
         "baseline_engagement": baseline,
         "priority_window_days": priority_window_days,
+        "priority_lock_days": target_lock_days,
         "priority_categories": priority_cats,
         "top_priority_categories": priority_cats[:2],
         "category_weights": cat_w,
@@ -552,8 +581,10 @@ def update_performance_weights(
         total_sample_size=sample_size,
         priority_categories=priority_cats,
         category_weights=cat_w,
-        period_days=PRIORITY_WINDOW_DAYS,
+        period_days=target_lock_days,
         force_refresh=force_refresh,
+        recent_reactions_total=recent_reactions_total,
+        recent_avg_reactions=recent_avg_reactions,
     )
     if worker_sync is not None:
         result["worker_cadence"] = worker_sync

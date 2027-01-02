@@ -180,6 +180,39 @@
      - `2단계(balanced_boost · 균등분배+인기부스트 확정)`: 누적 표본 `≥20건` & 중앙값 `≥100뷰`를 2회 연속 충족 시 자동 졸업·확정(텔레그램 1회 알림). 4분야 최소 1건씩 보장 후 추가 슬롯(5~8건째)을 인기 1·2위에 부스트 배정.
   4. **댓글 전환형 카피·투표 & 실시간 새 댓글 알림**: `CAPTION_STYLES`를 열린 딜레마/기준선 중심으로 개편(닫힌 마무리 및 관료·추상 투표 선택지 금지), `check-replies`를 매시간 0-쿼터 체크해 외부 댓글 유입 시 즉시 텔레그램 알림 발송.
 
+### 결정 ⑩ 유입 성과 우선 동적 발행 복원 · Threads 마찰 축소 · Shorts v3 실전 연동 · 멀티채널 어댑터 1단계 (2027-01-02)
+- **배경**: 결정 ⑧(`computeDailyPolicy` 공급 기반 4~8건)이 결정 ⑦(`CADENCE_TIERS` Cold 일 2건·새벽 OFF)을 덮어쓰면서 중앙값 18뷰 콜드 구간에서도 일 8건(새벽 2건 포함) 과다 발행됨. 또한 `render_shorts.yml` 미연동·`select_shorts_topic.py` 깨진 import·워크플로 git push 경합이 확인됨.
+- **적용 사항**:
+  1. **성과 우선 절대 상한 복원 (`cloudflare_worker/src/index.js`, `insights_learner.py`, `agent_pipeline.py`, `gate.py`)**:
+     - 공급량이 티어 상한을 절대 초과하지 못하도록 덮어쓰기 제거 (`dailyCap = cadencePolicy.dailyCap`).
+     - 티어 기준 (조회수 + 외부반응 결합 승격, 2회 연속 유지 / 표본 5건+ 시 즉시 강등):
+       - `Cold (<100뷰)`: 일 `2건` · 간격 `5h` · 컷오프 `60점` · 새벽 `OFF` · 버퍼 `일반 3 / 글로벌 0`
+       - `Warm (100뷰+)`: 일 `4건` · 간격 `3.5h` · 컷오프 `57점` · 새벽 `OFF` · 버퍼 `일반 4 / 글로벌 0`
+       - `Traction (500뷰+ & 최근 7건 외부반응 1+)`: 일 `6건` · 간격 `2.5h` · 컷오프 `54점` · 새벽 `1` · 버퍼 `일반 5 / 글로벌 1`
+       - `Scale (2,000뷰+ & 평균 외부반응 1+)`: 일 `8건` · 간격 `2h` · 컷오프 `52점` · 새벽 `2` · 버퍼 `일반 6 / 글로벌 2`
+     - `growth` 단계 우선 카테고리 락 `7일 → 3일` 단축(성숙기 7일 유지), `POST /queue/supply` 글로벌 빈 `per_category` 덮어쓰기 버그 수정.
+  2. **Threads 본문·투표 마찰 최소화 (`issue_selector.py`, `summarize_2pass.py`, `agent_pipeline.py`, `gate.py`)**:
+     - `pick_next_caption_style` 데드 분기(`question_hook` → `cutoff_question`) 수정.
+     - 캡션 목표 `80~150자(2~3줄 초압축, 최대 240자)` · 투표 질문 `≤40자(최대 55자)` · 선택지 `≤16자(최대 18자)` 생활어 직관 대비 검증(`validate_poll_fields`) 추가.
+  3. **YouTube Shorts v3 실전 연동 (`shorts/`, `.github/workflows/render_shorts.yml`, Worker)**:
+     - `select_shorts_topic.py`: `collect_articles_with_pool` 복구 + `--from-archive`(48h 검증 아카이브 상위 선별, 추가 LLM 0원) + `dilemma_bank.json` 폴백.
+     - `shorts_script.py` / `render_shorts.py`: 어절 단위 한글 줄바꿈 + 진짜 3화자 분리(`InJoonNeural` / `SunHiNeural` / `HyunsuMultilingualNeural`, B측 실패 시 자동 폴백) + `"여러분은 어떻게 생각하시나요?"` 엔딩 유지.
+     - `upload_youtube.py`: 위치 인자·`--script` 양쪽 호환 + `--result-out`.
+     - `render_shorts.yml`: `concurrency: render-shorts`, `contents: read`, 고유 아티팩트명, 기본 `upload_youtube: true / privacy: private`, 텔레그램 Studio 검수 링크 알림.
+     - Worker & `publish_draft.py`: 발행 완료 알림에 `[🎬 쇼츠 제작 (비공개 업로드)]` 버튼(`shorts:<draft_id>`) + `/쇼츠 [최신|draft_id|강제 <id>]` 명령 + 일 2편 상한/중복 차단(`shorts_dispatched`, `shorts_log`).
+  4. **멀티채널 확장 1단계 경계 정비 (`scripts/git_sync.py`, `scripts/channels/`)**:
+     - 공용 재시도 push 유틸 `git_sync.py`를 `render_incoming.py`, `run_pipeline.py`, `agent_pipeline.py`, `publish_draft.yml`, `publish_latest.yml`에 통일.
+     - 단일 `vs_json` 허브 기반 어댑터(`base.py`, `threads_adapter.py`, `shorts_adapter.py`) 신설 및 `posted_history.json` 하위 호환 `channels.<name>` 필드 기록.
+     - **2단계 로드맵 (Instagram Reels · X 확장 시)**: 0원 Cloudflare R2(10GB 무료·자동 만료) 또는 별도 미디어 저장소로 PNG/MP4 분리 후 `issue-balance-bot` Private 전환 권장.
+- **배경**: 초기 `insights_learner.py`가 자체 첫 답글(투표) `replies: 1`을 외부 댓글로 오인해 참여도에 `+12.0` 과대 가산하던 버그가 있었고, 실제 외부 댓글 수는 0건이었음. 또한 초기 계정에서는 균등분배보다 노출이 잘 나오는 분야 집중이 유리함.
+- **적용 사항 (`scripts/insights_learner.py`, `cloudflare_worker/src/index.js`, `scripts/issue_selector.py`, `scripts/agent_pipeline.py`, `gate.py`)**:
+  1. **자체 댓글(투표) 제외 실댓글 집계**: `GET /{pid}/replies`로 본인(`issue.balance`)을 제외한 외부 댓글만 `real_replies`로 집계해 참여도(`views*0.1 + likes*3 + real_replies*12 + reposts*15 + quotes*20`) 산출.
+  2. **7일 주기 우선 카테고리 자동 갱신 (`POST /queue/metrics`)**: 7일 창(표본 부족 시 14/30일 확장)의 조회수+반응 종합 순위를 `locked_until_ms`(7일 잠금) 단위로 Worker KV `distribution`에 반영.
+  3. **2단계 배분 모드 자동 졸업 (`growth` → `balanced_boost`)**:
+     - `1단계(growth · 초기 노출확대)`: 우선 카테고리(1·2위) 가점 집중(`+12/+8/+2/-4`), 단일 분야 하루 50%(최소 2건) 상한으로 과쏠림 방지.
+     - `2단계(balanced_boost · 균등분배+인기부스트 확정)`: 누적 표본 `≥20건` & 중앙값 `≥100뷰`를 2회 연속 충족 시 자동 졸업·확정(텔레그램 1회 알림). 4분야 최소 1건씩 보장 후 추가 슬롯(5~8건째)을 인기 1·2위에 부스트 배정.
+  4. **댓글 전환형 카피·투표 & 실시간 새 댓글 알림**: `CAPTION_STYLES`를 열린 딜레마/기준선 중심으로 개편(닫힌 마무리 및 관료·추상 투표 선택지 금지), `check-replies`를 매시간 0-쿼터 체크해 외부 댓글 유입 시 즉시 텔레그램 알림 발송.
+
 ---
 
 ## 4. `manual_topic` 수동 주제 지정 사용법

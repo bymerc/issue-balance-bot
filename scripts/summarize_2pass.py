@@ -139,11 +139,11 @@ PASS1_SYSTEM = """당신은 한국 중립 시사 채널 '이슈밸(@issue.balanc
   "s3Dissent": "s3ThirdPoints와 겹치지 않는 내부 이견·추가 변수 1줄 (20~38자, 최대 42자)",
   "s3Schedule": "향후 지켜볼 구체적 일정·변수 1줄 (20~38자, 최대 42자)",
   "footer": "판단은 독자의 몫",
-  "threadsCaption": "100~220자, 지시된 [권장 캡션 스타일]과 [권장 활성 태그 프레이밍 관점]에 맞춰 작성 (주의: '[VS 뉴스]' 말머리, '옆으로 넘겨...' 복붙 안내문, 좋아요/댓글/공유/팔로우 유도 문구, 외부 URL, #해시태그 절대 금지 / 최근 캡션과 도입부·어미·문체 반복 금지)",
+  "threadsCaption": "80~150자 2~3줄 초압축(최대 220자), 지시된 [권장 캡션 스타일]과 [권장 활성 태그 프레이밍 관점]에 맞춰 작성 (주의: '[VS 뉴스]' 말머리, '옆으로 넘겨...' 복붙 안내문, 좋아요/댓글/공유/팔로우 유도 문구, 외부 URL, #해시태그 절대 금지 / 최근 캡션과 도입부·어미·문체 반복 금지)",
   "threadsTopicTag": "제공된 [권장 활성 태그] 우선 사용 (예: 부동산, 재테크, 주식, 경제, 직장인, 자영업, AI, IT, 교육, 육아, 문화, 연예, 생활, 국제, 사회, 뉴스 — '정치뉴스', '시사이슈' 및 #, ., & 절대 금지)",
-  "pollQuestion": "첫 답글 네이티브 투표용 중립 질문 1줄 (60자 이내)",
-  "pollOptionA": "찬성 입장 요약 (25자 이내)",
-  "pollOptionB": "반대 입장 요약 (25자 이내)",
+  "pollQuestion": "첫 답글 네이티브 투표용 중립 질문 1줄 (권장 40자 이내, 최대 55자)",
+  "pollOptionA": "생활어 찬성 선택지 (권장 16자 이내, 관료어 금지)",
+  "pollOptionB": "생활어 반대 선택지 (권장 16자 이내, 관료어 금지)",
   "tier": "major 또는 mid 또는 buzz",
   "captionStyle": "제공된 권장 캡션 스타일 id",
   "track": "core 또는 buzz",
@@ -722,11 +722,19 @@ def generate_vs_news_json(
     )
     draft1 = _extract_json(res1.text)
 
-    # Process B (check #1): Scan Pass 1 draft for internal cross-slide repetition + length + caption policy
+    # Process B (check #1): Scan Pass 1 draft for internal cross-slide repetition + length + caption/poll policy
     dup_warnings_1 = detect_internal_duplications(draft1)
     len_warnings_1 = [f"[글자수 초과] {w}" for w in validate_card_field_lengths(draft1)]
     cap_warnings_1 = validate_threads_caption(draft1.get("threadsCaption", ""), recent_captions)
-    all_warnings_1 = dup_warnings_1 + len_warnings_1 + [f"[캡션] {w}" for w in cap_warnings_1]
+    poll_warnings_1 = validate_poll_fields(
+        draft1.get("pollQuestion", ""), draft1.get("pollOptionA", ""), draft1.get("pollOptionB", "")
+    )
+    all_warnings_1 = (
+        dup_warnings_1
+        + len_warnings_1
+        + [f"[캡션] {w}" for w in cap_warnings_1]
+        + [f"[투표] {w}" for w in poll_warnings_1]
+    )
     print(f"[DupGate-Internal] Pass 1 warnings: {len(all_warnings_1)} -> {all_warnings_1}")
     dup_block = (
         f"\n[자동 감지된 슬라이드 내부 중복 및 캡션 정책 경고 — 반드시 모두 해소]\n"
@@ -756,11 +764,19 @@ def generate_vs_news_json(
     )
     final_data = _extract_json(res2.text)
 
-    # Process B (check #2): If overlaps, overlong fields, or caption violations remain after Pass 2, run 1 revision
+    # Process B (check #2): If overlaps, overlong fields, or caption/poll violations remain after Pass 2, run 1 revision
     dup_warnings_2 = detect_internal_duplications(final_data)
     len_warnings_2 = [f"[글자수 초과] {w}" for w in validate_card_field_lengths(final_data)]
     cap_warnings_2 = validate_threads_caption(final_data.get("threadsCaption", ""), recent_captions)
-    all_warnings_2 = dup_warnings_2 + len_warnings_2 + [f"[캡션] {w}" for w in cap_warnings_2]
+    poll_warnings_2 = validate_poll_fields(
+        final_data.get("pollQuestion", ""), final_data.get("pollOptionA", ""), final_data.get("pollOptionB", "")
+    )
+    all_warnings_2 = (
+        dup_warnings_2
+        + len_warnings_2
+        + [f"[캡션] {w}" for w in cap_warnings_2]
+        + [f"[투표] {w}" for w in poll_warnings_2]
+    )
     print(f"[DupGate-Internal] Pass 2 warnings: {len(all_warnings_2)} -> {all_warnings_2}")
     if all_warnings_2:
         p3_prompt = (

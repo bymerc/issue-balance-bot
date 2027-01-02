@@ -36,8 +36,44 @@ SR = 44100
 VOICE_MAP = {
     "host": ("ko-KR-InJoonNeural", "+6%", "+0Hz"),
     "side_a": ("ko-KR-SunHiNeural", "+8%", "+0Hz"),
+    "side_b": ("ko-KR-HyunsuMultilingualNeural", "+6%", "-2Hz"),
+}
+VOICE_FALLBACK_MAP = {
     "side_b": ("ko-KR-InJoonNeural", "+8%", "-8Hz"),
 }
+
+
+def _wrap_two_lines(text: str, max_chars: int = 18) -> tuple[str, str]:
+    """Split Korean text into up to 2 lines cleanly on word boundaries."""
+    cleaned = " ".join((text or "").split())
+    if not cleaned:
+        return "", ""
+    words = cleaned.split()
+    if len(words) == 1 or len(cleaned) <= max_chars:
+        return cleaned, ""
+    target = len(cleaned) / 2.0
+    best_split = 1
+    best_diff = 999.0
+    for idx in range(1, len(words)):
+        left = " ".join(words[:idx])
+        diff = abs(len(left) - target)
+        if diff < best_diff:
+            best_diff = diff
+            best_split = idx
+    return " ".join(words[:best_split]), " ".join(words[best_split:])
+
+
+def _trim_word_safe(text: str, max_len: int) -> str:
+    cleaned = " ".join((text or "").split())
+    if len(cleaned) <= max_len:
+        return cleaned
+    acc: list[str] = []
+    for w in cleaned.split():
+        if len(" ".join(acc + [w])) <= max_len - 1:
+            acc.append(w)
+        else:
+            break
+    return (" ".join(acc).rstrip(",.;:") + "…") if acc else (cleaned[: max(1, max_len - 1)] + "…")
 
 
 def find_ffmpeg() -> str:
@@ -121,20 +157,28 @@ def synthesize_beat_voice(
     used = False
 
     if tts_engine in ("auto", "edge"):
-        try:
-            voice, rate, pitch = VOICE_MAP.get(speaker, VOICE_MAP["host"])
-            mp3_p = tmp_dir / f"raw_{idx}.mp3"
-            asyncio.run(_edge_tts(text, voice, rate, pitch, mp3_p))
-            subprocess.run(
-                [ffmpeg_bin, "-y", "-i", str(mp3_p), "-ar", str(SR), "-ac", "1", str(raw_wav)],
-                check=True,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            used = raw_wav.exists() and raw_wav.stat().st_size > 2000
-        except Exception:
-            if tts_engine == "edge":
-                raise
+        voice_candidates = [VOICE_MAP.get(speaker, VOICE_MAP["host"])]
+        if speaker in VOICE_FALLBACK_MAP:
+            voice_candidates.append(VOICE_FALLBACK_MAP[speaker])
+        last_edge_exc: Exception | None = None
+        for voice, rate, pitch in voice_candidates:
+            try:
+                mp3_p = tmp_dir / f"raw_{idx}.mp3"
+                asyncio.run(_edge_tts(text, voice, rate, pitch, mp3_p))
+                subprocess.run(
+                    [ffmpeg_bin, "-y", "-i", str(mp3_p), "-ar", str(SR), "-ac", "1", str(raw_wav)],
+                    check=True,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                if raw_wav.exists() and raw_wav.stat().st_size > 2000:
+                    used = True
+                    break
+            except Exception as exc:
+                last_edge_exc = exc
+                continue
+        if not used and tts_engine == "edge" and last_edge_exc is not None:
+            raise last_edge_exc
 
     if not used and tts_engine in ("auto", "macos") and platform.system() == "Darwin" and shutil.which("say"):
         aiff_p = tmp_dir / f"raw_{idx}.aiff"
@@ -589,16 +633,17 @@ def render_v3_mp4(
                     draw.text((148 + cx_off, cy + 46), lbl, font=F(32), fill=pill_fg)
 
                     q = beat.get("quote", "")
-                    q_mid = len(q) // 2
-                    draw.text((W / 2 - draw.textlength(q[:q_mid], font=F(50)) / 2 + cx_off, cy + 128), q[:q_mid], font=F(50), fill=fg_c)
-                    draw.text((W / 2 - draw.textlength(q[q_mid:], font=F(50)) / 2 + cx_off, cy + 196), q[q_mid:], font=F(50), fill=(250, 204, 21) if is_a else fg_c)
+                    q_line1, q_line2 = _wrap_two_lines(q, max_chars=17)
+                    draw.text((W / 2 - draw.textlength(q_line1, font=F(50)) / 2 + cx_off, cy + 128), q_line1, font=F(50), fill=fg_c)
+                    if q_line2:
+                        draw.text((W / 2 - draw.textlength(q_line2, font=F(50)) / 2 + cx_off, cy + 196), q_line2, font=F(50), fill=(250, 204, 21) if is_a else fg_c)
 
                     for bi, btxt in enumerate((beat.get("bullets") or [])[:2]):
                         trigger_t = 1.0 + bi * 1.0
                         if age > trigger_t:
                             bp = ease_out_cubic(min(1.0, (age - trigger_t) / 0.20))
                             bshift = int((1 - bp) * (45 if is_a else -45))
-                            draw.text((130 + cx_off + bshift, cy + 298 + bi * 58), f"•  {btxt[:24]}", font=F(34), fill=(228, 228, 231) if is_a else (39, 39, 42))
+                            draw.text((130 + cx_off + bshift, cy + 298 + bi * 58), f"•  {_trim_word_safe(btxt, 24)}", font=F(34), fill=(228, 228, 231) if is_a else (39, 39, 42))
 
                     if age >= 2.15 and bid in inserts:
                         paste_animated_insert(frame, inserts[bid], (W // 2, 1055), age - 2.15, dur - 2.0, tilt_deg=2.2 if is_a else -2.2)
@@ -615,7 +660,7 @@ def render_v3_mp4(
                             draw.rounded_rectangle((88 + sx, oy, W - 88 + sx, oy + 132), radius=24, fill=(24, 24, 27, 238), outline=(250, 204, 21) if o_idx == 0 else (244, 244, 245), width=4)
                             draw.rounded_rectangle((116 + sx, oy + 26, 236 + sx, oy + 106), radius=16, fill=(250, 204, 21))
                             draw.text((146 + sx, oy + 42), pair[0], font=F(38), fill=(18, 18, 20))
-                            draw.text((266 + sx, oy + 42), pair[1][:18], font=F(42), fill=(255, 255, 255))
+                            draw.text((266 + sx, oy + 42), _trim_word_safe(pair[1], 18), font=F(42), fill=(255, 255, 255))
 
                 draw_caption_burst(draw, beat.get("chunks") or [], l_prog, dur, energy)
                 draw_waveform(draw, energy, g_sec, y_center=1525)
